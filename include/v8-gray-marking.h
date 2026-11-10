@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "v8-local-handle.h"
 #include "v8-persistent-handle.h"
 #include "v8config.h"
 
@@ -64,6 +65,8 @@ class GrayMarkingClient {
 
 V8_EXPORT void SetGrayMarkingClient(Isolate* isolate, GrayMarkingClient* client);
 V8_EXPORT bool IsGlobalInYoungGeneration(const Global<Value>& handle);
+V8_EXPORT Local<Value> InnerGlobalOfProxy(Isolate* isolate,
+                                          Local<Value> proxy);
 
 }  // namespace v8
 

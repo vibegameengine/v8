@@ -27,3 +27,9 @@ patch("build/config/win/BUILD.gn", [
     ("      # Desktop Windows: static CRT.\n      configs = [ \":static_crt\" ]",
      "      configs = [ \":dynamic_crt\" ]"),
 ])
+patch("third_party/abseil-cpp/absl/base/options.h", [
+    ("#define ABSL_OPTION_USE_INLINE_NAMESPACE 0",
+     "#define ABSL_OPTION_USE_INLINE_NAMESPACE 1"),
+    ("#define ABSL_OPTION_INLINE_NAMESPACE_NAME head",
+     "#define ABSL_OPTION_INLINE_NAMESPACE_NAME vge_v8"),
+])

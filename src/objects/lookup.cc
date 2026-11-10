@@ -131,22 +131,25 @@ void LookupIterator::NextInternal(Tagged<Map> orig_map,
         IsFound()) {
       // In theory we also need to check JSPROXY but since the iterator doesn't
       // know which question to ask, we assume the lookup succeeds.
+      bool keep_walking = false;
       switch (state_) {
         // https://webidl.spec.whatwg.org/#dfn-named-property-visibility says a
         // second named interceptor on the prototype chain is invisible. This
         // only applies to named interceptors, not indexed ones.
         case INTERCEPTOR:
-          if (!is_element) continue;
+          keep_walking = !is_element;
           break;
         case ACCESS_CHECK: {
           // If an access check fails, we assume the lookup succeeds.
-          if (HasAccess()) {
-            continue;
-          }
+          keep_walking = HasAccess();
           break;
         }
         default:
           break;
+      }
+      if (keep_walking) {
+        state_ = NOT_FOUND;
+        continue;
       }
       // We need fully reset state, since this is not a true hit.
       number_ = InternalIndex::NotFound();

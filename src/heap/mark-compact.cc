@@ -5,6 +5,7 @@
 #include "src/heap/mark-compact.h"
 
 #include "include/v8-gray-marking.h"
+#include "src/api/api-inl.h"
 
 #include <algorithm>
 #include <atomic>
@@ -6617,6 +6618,17 @@ void SetGrayMarkingClient(Isolate* isolate, GrayMarkingClient* client) {
   reinterpret_cast<internal::Isolate*>(isolate)
       ->heap()
       ->set_gray_marking_client(client);
+}
+
+Local<Value> InnerGlobalOfProxy(Isolate* isolate, Local<Value> proxy) {
+  internal::Tagged<internal::Object> object(
+      internal::ValueHelper::ValueAsAddress(*proxy));
+  if (!internal::IsJSGlobalProxy(object)) return Local<Value>();
+  internal::Isolate* i_isolate = reinterpret_cast<internal::Isolate*>(isolate);
+  return Utils::ToLocal(internal::direct_handle(
+      internal::Cast<internal::JSAny>(
+          internal::Cast<internal::HeapObject>(object)->map()->prototype()),
+      i_isolate));
 }
 
 bool IsGlobalInYoungGeneration(const Global<Value>& handle) {
