@@ -277,6 +277,8 @@ class MarkCompactCollector final {
   // to increase chances of reusing of map transition tree in future.
   void RetainMaps();
 
+  void MarkGrayRootsAfterBlackFixpoint(RootVisitor* root_visitor);
+
   // Clear non-live references in weak cells, transition and descriptor arrays,
   // and deoptimize dependent code of non-live maps.
   void ClearNonLiveReferences();
@@ -405,6 +407,10 @@ class MarkCompactCollector final {
   bool black_allocation_ = false;
   bool have_code_to_deoptimize_ = false;
   bool parallel_marking_ = false;
+  bool linear_ephemeron_marking_ = false;
+  bool recording_gray_objects_ = false;
+  std::vector<Address> gray_objects_;
+  std::vector<std::pair<Address, Address>> gray_edges_;
 
   MarkingWorklists marking_worklists_;
   std::unique_ptr<MarkingWorklists::Local> local_marking_worklists_;

@@ -4,6 +4,8 @@
 
 #include "src/execution/futex-emulation.h"
 
+#include "include/v8-blocking-wait.h"
+
 #include <limits>
 
 #include "src/api/api-inl.h"
@@ -493,6 +495,7 @@ DirectHandle<Object> FutexEmulation::WaitSyncImpl(
   if (wait_location) node->wait_location_ = *wait_location;
   node->waiting_ = true;
   wait_list->AddNode(node);
+  isolate->RunBlockingWaitCallback(true);
 
   while (true) {
     if (V8_UNLIKELY(node->interrupted_)) {
@@ -559,6 +562,7 @@ DirectHandle<Object> FutexEmulation::WaitSyncImpl(
     // Spurious wakeup, interrupt or timeout.
   }
 
+  isolate->RunBlockingWaitCallback(false);
   node->waiting_ = false;
   wait_list->RemoveNode(node);
   return result;
@@ -1117,3 +1121,13 @@ bool FutexWaitList::NodeIsOnList(FutexWaitListNode* node,
 }
 
 }  // namespace v8::internal
+
+namespace v8 {
+
+void SetBlockingWaitCallback(Isolate* isolate, BlockingWaitCallback callback,
+                             void* data) {
+  reinterpret_cast<internal::Isolate*>(isolate)->SetBlockingWaitCallback(
+      callback, data);
+}
+
+}  // namespace v8

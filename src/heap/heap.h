@@ -72,6 +72,10 @@ class StackVisitor;
 }  // namespace heap::base
 
 namespace v8 {
+class GrayMarkingClient;
+}  // namespace v8
+
+namespace v8 {
 
 namespace debug {
 using OutOfMemoryCallback = void (*)(void* data);
@@ -1191,6 +1195,13 @@ class Heap final {
   // ===========================================================================
 
   v8::CppHeap* cpp_heap() const { return cpp_heap_; }
+
+  void set_gray_marking_client(v8::GrayMarkingClient* client) {
+    gray_marking_client_ = client;
+  }
+  v8::GrayMarkingClient* gray_marking_client() const {
+    return gray_marking_client_;
+  }
 
   std::optional<StackState> overridden_stack_state() const;
 
@@ -2318,6 +2329,7 @@ class Heap final {
   // used. As soon as Isolate::AttachCppHeap() is removed, this field should
   // also be removed and we should exclusively rely on the owning version.
   v8::CppHeap* cpp_heap_ = nullptr;
+  v8::GrayMarkingClient* gray_marking_client_ = nullptr;
   EmbedderRootsHandler* embedder_roots_handler_ =
       nullptr;  // Owned by the embedder.
 

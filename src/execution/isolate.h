@@ -1954,6 +1954,17 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   std::shared_ptr<bool> cpp_heap_isolate_alive_token() const;
 
   void SetPromiseHook(PromiseHook hook);
+
+  using BlockingWaitCallback = void (*)(void* data, bool starting);
+  void SetBlockingWaitCallback(BlockingWaitCallback callback, void* data) {
+    blocking_wait_callback_ = callback;
+    blocking_wait_callback_data_ = data;
+  }
+  void RunBlockingWaitCallback(bool starting) {
+    if (blocking_wait_callback_) {
+      blocking_wait_callback_(blocking_wait_callback_data_, starting);
+    }
+  }
   void RunPromiseHook(PromiseHookType type, DirectHandle<JSPromise> promise,
                       DirectHandle<Object> parent);
   void RunAllPromiseHooks(PromiseHookType type, DirectHandle<JSPromise> promise,
@@ -2732,6 +2743,8 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   base::RandomNumberGenerator* fuzzer_rng_ = nullptr;
   v8::Isolate::ReleaseCppHeapCallback release_cpp_heap_callback_ = nullptr;
   PromiseHook promise_hook_ = nullptr;
+  BlockingWaitCallback blocking_wait_callback_ = nullptr;
+  void* blocking_wait_callback_data_ = nullptr;
   HostImportModuleDynamicallyCallback host_import_module_dynamically_callback_ =
       nullptr;
   HostImportModuleWithPhaseDynamicallyCallback
