@@ -2807,6 +2807,8 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
   v8::GrayMarkingClient* client = heap_->gray_marking_client();
   if (!client) return;
 
+  static const bool gray_log = getenv("VGE_GC_LOG") != nullptr;
+  const auto t_start = v8::base::TimeTicks::Now();
   recording_gray_objects_ = true;
   marking_visitor_->set_gray_edges(&gray_edges_);
   GrayRootMarkerImpl marker(root_visitor);
@@ -2820,6 +2822,9 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
   CHECK(IsCppHeapMarkingFinished(heap_, local_marking_worklists_.get()));
   marking_visitor_->set_gray_edges(nullptr);
   recording_gray_objects_ = false;
+  const auto t_closure = v8::base::TimeTicks::Now();
+  const size_t recorded_objects = gray_objects_.size();
+  const size_t recorded_edges = gray_edges_.size();
 
   GrayObjectIndex gray_index(gray_objects_.size());
   size_t unique_objects = 0;
@@ -2833,6 +2838,7 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
     return gray_index.Find(object) != v8::kNotGrayIndex;
   };
 
+  const auto t_index = v8::base::TimeTicks::Now();
   std::vector<v8::GrayMarkingEdge> edges;
   std::unordered_map<Address, Address> table_owner;
   for (const auto& [from, to] : gray_edges_) {
@@ -2845,6 +2851,7 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
     edges.push_back({from, to});
   }
 
+  const auto t_edges = v8::base::TimeTicks::Now();
   std::vector<v8::GrayMarkingEphemeron> ephemerons;
   local_weak_objects()->ephemeron_hash_tables_local.Publish();
   weak_objects_.ephemeron_hash_tables.Iterate(
@@ -2884,6 +2891,18 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
     if (IsJSWeakRef(object)) add_weak_ref(Cast<JSWeakRef>(object));
   }
 
+  if (gray_log) {
+    const auto t_end = v8::base::TimeTicks::Now();
+    fprintf(stderr,
+            "VGEGRAYV8 closure %.3f index %.3f edges %.3f weak %.3f "
+            "recorded_objects %zu unique %zu recorded_edges %zu kept_edges %zu\n",
+            (t_closure - t_start).InMillisecondsF(),
+            (t_index - t_closure).InMillisecondsF(),
+            (t_edges - t_index).InMillisecondsF(),
+            (t_end - t_edges).InMillisecondsF(), recorded_objects,
+            unique_objects, recorded_edges, edges.size());
+    fflush(stderr);
+  }
   GrayMarkingResultImpl result(marking_state_, gray_objects_, gray_index, edges,
                                ephemerons, weak_refs);
   client->GrayMarkingFinished(result);
