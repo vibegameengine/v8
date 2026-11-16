@@ -2813,7 +2813,22 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
   marking_visitor_->set_gray_edges(&gray_edges_);
   GrayRootMarkerImpl marker(root_visitor);
   client->MarkGrayRoots(marker);
-  if (linear_ephemeron_marking_ || !MarkTransitiveClosureFixpoint()) {
+  const bool parallel_gray =
+      v8_flags.parallel_marking && UseBackgroundThreadsInCycle() &&
+      !linear_ephemeron_marking_;
+  if (parallel_gray) {
+    heap_->concurrent_marking()->set_gray_recording(true);
+    parallel_marking_ = true;
+    const bool fixpoint = MarkTransitiveClosureFixpoint();
+    parallel_marking_ = false;
+    heap_->concurrent_marking()->set_gray_recording(false);
+    heap_->concurrent_marking()->CollectGrayRecords(&gray_objects_,
+                                                    &gray_edges_);
+    if (!fixpoint) {
+      linear_ephemeron_marking_ = true;
+      MarkTransitiveClosureLinear();
+    }
+  } else if (linear_ephemeron_marking_ || !MarkTransitiveClosureFixpoint()) {
     linear_ephemeron_marking_ = true;
     MarkTransitiveClosureLinear();
   }

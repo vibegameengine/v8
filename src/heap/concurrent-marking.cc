@@ -162,6 +162,17 @@ class ConcurrentMarkingVisitor final
   using FullMarkingVisitorBase<
       ConcurrentMarkingVisitor>::VisitMapPointerIfNeeded;
 
+  void set_gray_edges(std::vector<std::pair<Address, Address>>* gray_edges) {
+    gray_edges_ = gray_edges;
+  }
+
+  V8_INLINE void AddStrongReferenceForReferenceSummarizer(
+      Tagged<HeapObject> host, Tagged<HeapObject> obj) {
+    if (V8_UNLIKELY(gray_edges_ != nullptr)) {
+      gray_edges_->emplace_back(host.ptr(), obj.ptr());
+    }
+  }
+
   static constexpr bool EnableConcurrentVisitation() { return true; }
 
   // Implements ephemeron semantics: Marks value if key is already reachable.
@@ -213,6 +224,7 @@ class ConcurrentMarkingVisitor final
 
   MemoryChunkLiveBytesMap* memory_chunk_live_bytes_map_;
   MemoryChunkTypedSlotsMap* memory_chunk_typed_slots_map_;
+  std::vector<std::pair<Address, Address>>* gray_edges_ = nullptr;
 
   friend class MarkingVisitorBase<ConcurrentMarkingVisitor>;
 };
@@ -224,7 +236,22 @@ struct ConcurrentMarking::TaskState {
   NativeContextStats native_context_stats;
   PretenuringHandler::PretenuringFeedbackMap local_pretenuring_feedback{
       PretenuringHandler::kInitialFeedbackCapacity};
+  std::vector<Address> gray_objects;
+  std::vector<std::pair<Address, Address>> gray_edges;
 };
+
+void ConcurrentMarking::CollectGrayRecords(
+    std::vector<Address>* objects,
+    std::vector<std::pair<Address, Address>>* edges) {
+  for (auto& task_state : task_state_) {
+    objects->insert(objects->end(), task_state->gray_objects.begin(),
+                    task_state->gray_objects.end());
+    edges->insert(edges->end(), task_state->gray_edges.begin(),
+                  task_state->gray_edges.end());
+    std::vector<Address>().swap(task_state->gray_objects);
+    std::vector<std::pair<Address, Address>>().swap(task_state->gray_edges);
+  }
+}
 
 class ConcurrentMarking::JobTaskMajor : public v8::JobTask {
  public:
@@ -390,6 +417,10 @@ void ConcurrentMarking::RunMajor(JobDelegate* delegate,
   double time_ms;
   size_t marked_bytes = 0;
   Isolate* isolate = heap_->isolate();
+  const bool record_gray = gray_recording_.load(std::memory_order_relaxed);
+  if (record_gray) {
+    visitor.set_gray_edges(&task_state->gray_edges);
+  }
   if (v8_flags.trace_concurrent_marking) {
     isolate->PrintWithTimestamp("Starting major concurrent marking task %d\n",
                                 task_id);
@@ -447,6 +478,9 @@ void ConcurrentMarking::RunMajor(JobDelegate* delegate,
                                               &context)) {
               local_marking_worklists.SwitchToContext(context);
             }
+          }
+          if (V8_UNLIKELY(record_gray)) {
+            task_state->gray_objects.push_back(object.ptr());
           }
           const auto visited_size = visitor.Visit(map, object);
           visitor.IncrementLiveBytesCached(

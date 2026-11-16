@@ -71,6 +71,12 @@ class V8_EXPORT_PRIVATE ConcurrentMarking {
 
   size_t TotalMarkedBytes();
 
+  void set_gray_recording(bool on) {
+    gray_recording_.store(on, std::memory_order_relaxed);
+  }
+  void CollectGrayRecords(std::vector<Address>* objects,
+                          std::vector<std::pair<Address, Address>>* edges);
+
   void set_another_ephemeron_iteration(bool another_ephemeron_iteration) {
     another_ephemeron_iteration_.store(another_ephemeron_iteration);
   }
@@ -113,6 +119,7 @@ class V8_EXPORT_PRIVATE ConcurrentMarking {
   MarkingWorklists* marking_worklists_;
   WeakObjects* const weak_objects_;
   std::vector<std::unique_ptr<TaskState>> task_state_;
+  std::atomic<bool> gray_recording_{false};
   std::atomic<size_t> total_marked_bytes_{0};
   std::atomic<bool> another_ephemeron_iteration_{false};
   std::optional<uint64_t> current_job_trace_id_;
