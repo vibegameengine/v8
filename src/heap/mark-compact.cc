@@ -2411,6 +2411,7 @@ std::pair<size_t, size_t> MarkCompactCollector::ProcessMarkingWorklist(
       break;
     }
   }
+  main_marked_bytes_ += bytes_processed;
   return std::make_pair(bytes_processed, objects_processed);
 }
 
@@ -2610,6 +2611,10 @@ void MarkCompactCollector::MarkLiveObjects() {
   TRACE_GC_ARG1(heap_->tracer(), GCTracer::Scope::MC_MARK,
                 "UseBackgroundThreads", UseBackgroundThreadsInCycle());
 
+  static const bool atomic_log = getenv("VGE_GC_LOG") != nullptr;
+  const auto a_start = v8::base::TimeTicks::Now();
+  const size_t a_main0 = main_marked_bytes_;
+  const size_t a_conc0 = heap_->concurrent_marking()->TotalMarkedBytes();
   const bool was_marked_incrementally =
       !heap_->incremental_marking()->IsStopped();
   if (was_marked_incrementally) {
@@ -2632,8 +2637,10 @@ void MarkCompactCollector::MarkLiveObjects() {
   state_ = MARK_LIVE_OBJECTS;
 #endif
 
+  const auto a_stopped = v8::base::TimeTicks::Now();
   CppHeap::From(heap_->cpp_heap_)
       ->EnterFinalPause(heap_->embedder_stack_state_);
+  const auto a_final_pause = v8::base::TimeTicks::Now();
 
   RootMarkingVisitor root_visitor(this);
 
@@ -2641,6 +2648,7 @@ void MarkCompactCollector::MarkLiveObjects() {
     TRACE_GC(heap_->tracer(), GCTracer::Scope::MC_MARK_ROOTS);
     MarkRoots(&root_visitor);
   }
+  const auto a_roots = v8::base::TimeTicks::Now();
 
   {
     TRACE_GC(heap_->tracer(), GCTracer::Scope::MC_MARK_CLIENT_HEAPS);
@@ -2652,12 +2660,16 @@ void MarkCompactCollector::MarkLiveObjects() {
     RetainMaps();
   }
 
+  const auto a_retain = v8::base::TimeTicks::Now();
   if (v8_flags.parallel_marking && UseBackgroundThreadsInCycle()) {
     TRACE_GC(heap_->tracer(), GCTracer::Scope::MC_MARK_FULL_CLOSURE_PARALLEL);
     parallel_marking_ = true;
     MarkTransitiveClosureFixpoint();
     parallel_marking_ = false;
   }
+  const auto a_parallel = v8::base::TimeTicks::Now();
+  const size_t a_main1 = main_marked_bytes_;
+  const size_t a_conc1 = heap_->concurrent_marking()->TotalMarkedBytes();
 
   {
     TRACE_GC(heap_->tracer(), GCTracer::Scope::MC_MARK_ROOTS);
@@ -2681,6 +2693,22 @@ void MarkCompactCollector::MarkLiveObjects() {
         local_weak_objects()->current_ephemerons_local.IsLocalAndGlobalEmpty());
     CHECK(IsCppHeapMarkingFinished(heap_, local_marking_worklists_.get()));
     VerifyEphemeronMarking();
+    const auto a_serial = v8::base::TimeTicks::Now();
+    if (V8_UNLIKELY(atomic_log)) {
+      fprintf(stderr,
+              "VGEATOMIC stop %.3f final_pause %.3f roots %.3f retain %.3f "
+              "parallel %.3f main_kb %zu conc_kb %zu serial %.3f "
+              "serial_main_kb %zu linear %d\n",
+              (a_stopped - a_start).InMillisecondsF(),
+              (a_final_pause - a_stopped).InMillisecondsF(),
+              (a_roots - a_final_pause).InMillisecondsF(),
+              (a_retain - a_roots).InMillisecondsF(),
+              (a_parallel - a_retain).InMillisecondsF(),
+              (a_main1 - a_main0) / KB, (a_conc1 - a_conc0) / KB,
+              (a_serial - a_parallel).InMillisecondsF(),
+              (main_marked_bytes_ - a_main1) / KB, linear_ephemeron_marking_);
+      fflush(stderr);
+    }
     MarkGrayRootsAfterBlackFixpoint(&root_visitor);
   }
 

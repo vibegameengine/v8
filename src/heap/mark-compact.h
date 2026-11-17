@@ -421,6 +421,7 @@ class MarkCompactCollector final {
   std::vector<Address> gray_objects_;
   std::vector<v8::GrayMarkingEdge> gray_edges_;
   std::vector<std::vector<Address>> gray_object_chunks_;
+  size_t main_marked_bytes_ = 0;
   std::vector<std::vector<v8::GrayMarkingEdge>> gray_edge_chunks_;
 
   MarkingWorklists marking_worklists_;
