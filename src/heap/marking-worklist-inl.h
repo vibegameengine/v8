@@ -37,6 +37,22 @@ bool MarkingWorklists::Local::PopGray(Tagged<HeapObject>* object) {
   return gray_.Pop(object);
 }
 
+void MarkingWorklists::Local::PushOnHoldGray(Tagged<HeapObject> object) {
+  on_hold_gray_.Push(object);
+}
+
+bool MarkingWorklists::Local::PopOnHoldGray(Tagged<HeapObject>* object) {
+  return on_hold_gray_.Pop(object);
+}
+
+void MarkingWorklists::Local::PushOnHoldReblack(Tagged<HeapObject> object) {
+  on_hold_reblack_.Push(object);
+}
+
+bool MarkingWorklists::Local::PopOnHoldReblack(Tagged<HeapObject>* object) {
+  return on_hold_reblack_.Pop(object);
+}
+
 bool MarkingWorklists::Local::Pop(Tagged<HeapObject>* object) {
   if (active_->Pop(object)) return true;
   if (!is_per_context_mode_) return false;

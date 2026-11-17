@@ -104,6 +104,11 @@ class MarkingBarrier {
   MinorMarkSweepCollector* minor_collector_;
   IncrementalMarking* incremental_marking_;
   std::unique_ptr<MarkingWorklists::Local> current_worklists_;
+
+ public:
+  void TraceWrapperByClient(void* wrappable);
+
+ private:
   std::optional<MarkingWorklists::Local> shared_heap_worklists_;
   MarkingState marking_state_;
   std::unordered_map<MutablePage*, std::unique_ptr<TypedSlots>,

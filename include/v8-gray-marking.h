@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <vector>
+
 #include "v8-local-handle.h"
 #include "v8-persistent-handle.h"
 #include "v8-sandbox.h"
@@ -42,6 +44,7 @@ class GrayRootMarker {
 class GrayWrapperMarker {
  public:
   virtual void Mark(const TracedReferenceBase& reference) = 0;
+  virtual void Mark(const Global<Value>& handle) = 0;
 
  protected:
   ~GrayWrapperMarker() = default;
@@ -52,8 +55,9 @@ class GrayMarkingResult {
   virtual uintptr_t AddressOf(const Global<Value>& handle) const = 0;
   virtual bool IsMarked(uintptr_t object) const = 0;
   virtual uintptr_t InnerGlobalOfProxy(uintptr_t object) const = 0;
-  virtual const uintptr_t* GrayObjects(size_t* count) const = 0;
-  virtual const GrayMarkingEdge* Edges(size_t* count) const = 0;
+  virtual void TakeRecords(
+      std::vector<std::vector<uintptr_t>>* objects,
+      std::vector<std::vector<GrayMarkingEdge>>* edges) const = 0;
   virtual const uintptr_t* EphemeronTables(size_t* count) const = 0;
   virtual const GrayMarkingEphemeron* Ephemerons(size_t* count) const = 0;
   virtual const GrayMarkingWeakRef* WeakRefs(size_t* count) const = 0;
@@ -76,6 +80,8 @@ class GrayMarkingClient {
 
 V8_EXPORT void SetGrayMarkingClient(Isolate* isolate, GrayMarkingClient* client);
 V8_EXPORT bool IsGlobalInYoungGeneration(const Global<Value>& handle);
+V8_EXPORT void MarkGlobalDuringMarking(Isolate* isolate,
+                                       const Global<Value>& handle);
 V8_EXPORT Local<Value> InnerGlobalOfProxy(Isolate* isolate,
                                           Local<Value> proxy);
 

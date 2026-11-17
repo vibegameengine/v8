@@ -4,6 +4,10 @@
 
 #include "src/heap/marking-barrier.h"
 
+#include "include/v8-gray-marking.h"
+#include "src/heap/cppgc-js/cpp-marking-state.h"
+#include "src/heap/marking-visitor-inl.h"
+
 #include <memory>
 
 #include "src/base/logging.h"
@@ -88,6 +92,12 @@ void MarkingBarrier::Write(Tagged<HeapObject> host, IndirectPointerSlot slot) {
 #else
   UNREACHABLE();
 #endif
+}
+
+void MarkingBarrier::TraceWrapperByClient(void* wrappable) {
+  CppMarkingState::MarkWithoutTracing(wrappable);
+  WrapperMarker marker(heap_, current_worklists_.get(), &marking_state_);
+  heap_->gray_marking_client()->TraceWrapper(wrappable, marker);
 }
 
 void MarkingBarrier::WriteWithoutHost(Tagged<HeapObject> value) {

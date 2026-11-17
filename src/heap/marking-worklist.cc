@@ -28,6 +28,8 @@ void MarkingWorklists::Clear() {
   other_.Clear();
   gray_.Clear();
   reblack_.Clear();
+  on_hold_gray_.Clear();
+  on_hold_reblack_.Clear();
   for (auto& cw : context_worklists_) {
     cw.worklist->Clear();
   }
@@ -50,7 +52,8 @@ void MarkingWorklists::Print() {
 }
 
 bool MarkingWorklists::IsEmpty() const {
-  if (!default_.IsEmpty() || !gray_.IsEmpty() || !reblack_.IsEmpty()) {
+  if (!default_.IsEmpty() || !gray_.IsEmpty() || !reblack_.IsEmpty() ||
+      !on_hold_gray_.IsEmpty() || !on_hold_reblack_.IsEmpty()) {
     return false;
   }
   if (V8_LIKELY(!IsPerContextMode())) {
@@ -127,6 +130,8 @@ MarkingWorklists::Local::Local(
       other_(*global->other()),
       gray_(*global->gray()),
       reblack_(*global->reblack()),
+      on_hold_gray_(*global->on_hold_gray()),
+      on_hold_reblack_(*global->on_hold_reblack()),
       active_context_(kSharedContext),
       is_per_context_mode_(global->IsPerContextMode()),
       worklist_by_context_(global->worklist_by_context_),
@@ -150,6 +155,8 @@ void MarkingWorklists::Local::Publish() {
   other_.Publish();
   gray_.Publish();
   reblack_.Publish();
+  on_hold_gray_.Publish();
+  on_hold_reblack_.Publish();
   if (is_per_context_mode_) {
     for (const auto& entry : worklist_by_context_) {
       context_worklists_[entry.second].Publish();
@@ -164,7 +171,9 @@ bool MarkingWorklists::Local::IsEmpty() {
   if (!active_->IsLocalEmpty() || !on_hold_.IsLocalEmpty() ||
       !active_->IsGlobalEmpty() || !on_hold_.IsGlobalEmpty() ||
       !gray_.IsLocalEmpty() || !gray_.IsGlobalEmpty() ||
-      !reblack_.IsLocalEmpty() || !reblack_.IsGlobalEmpty()) {
+      !reblack_.IsLocalEmpty() || !reblack_.IsGlobalEmpty() ||
+      !on_hold_gray_.IsLocalEmpty() || !on_hold_gray_.IsGlobalEmpty() ||
+      !on_hold_reblack_.IsLocalEmpty() || !on_hold_reblack_.IsGlobalEmpty()) {
     return false;
   }
   if (!is_per_context_mode_) {
@@ -223,7 +232,11 @@ void MarkingWorklists::Local::PublishWork() {
   reblack_.Publish();
 }
 
-void MarkingWorklists::Local::MergeOnHold() { default_.Merge(on_hold_); }
+void MarkingWorklists::Local::MergeOnHold() {
+  default_.Merge(on_hold_);
+  gray_.Merge(on_hold_gray_);
+  reblack_.Merge(on_hold_reblack_);
+}
 
 bool MarkingWorklists::Local::PopContext(Tagged<HeapObject>* object) {
   DCHECK(is_per_context_mode_);

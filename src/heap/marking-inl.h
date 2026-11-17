@@ -356,6 +356,7 @@ bool MarkingHelper::TryMarkAndPush(Heap* heap,
     if (!GrayBits::TrySet(heap->isolate(), heap->gray_bitmaps(), object)) {
       return false;
     }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     if (marking_state->TryMark(object)) {
       if (V8_LIKELY(target_worklist == WorklistTarget::kRegular)) {
         marking_worklist->Push(object);
@@ -372,6 +373,7 @@ bool MarkingHelper::TryMarkAndPush(Heap* heap,
     return true;
   }
   if (V8_UNLIKELY(heap->gray_marking_active()) &&
+      (std::atomic_thread_fence(std::memory_order_seq_cst), true) &&
       GrayBits::TryClear(heap->isolate(), object)) {
     if (V8_LIKELY(target_worklist == WorklistTarget::kRegular)) {
       marking_worklist->PushReblack(object);

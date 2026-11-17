@@ -209,6 +209,7 @@ class GlobalHandles::NodeSpace final {
   V8_INLINE NodeType* Allocate();
 
   iterator begin() { return iterator(first_used_block_); }
+  BlockType* first_used_block() const { return first_used_block_; }
   iterator end() { return iterator(nullptr); }
 
   size_t TotalSize() const { return blocks_ * sizeof(NodeType) * kBlockSize; }
@@ -923,6 +924,22 @@ void GlobalHandles::IterateAllRoots(RootVisitor* v) {
     if (node->IsWeakOrStrongRetainer()) {
       v->VisitRootPointer(Root::kGlobalHandles, node->label(),
                           node->location());
+    }
+  }
+}
+
+void GlobalHandles::IterateAllRootsInBlocks(RootVisitor* v, size_t index,
+                                            size_t stride) {
+  size_t block_index = 0;
+  for (auto* block = regular_nodes_->first_used_block(); block;
+       block = block->next_used(), ++block_index) {
+    if (block_index % stride != index) continue;
+    for (size_t i = 0; i < kBlockSize; ++i) {
+      Node* node = block->at(i);
+      if (node->IsWeakOrStrongRetainer()) {
+        v->VisitRootPointer(Root::kGlobalHandles, node->label(),
+                            node->location());
+      }
     }
   }
 }

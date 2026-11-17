@@ -85,6 +85,8 @@ class V8_EXPORT_PRIVATE MarkingWorklists final {
   MarkingWorklist* other() { return &other_; }
   MarkingWorklist* gray() { return &gray_; }
   MarkingWorklist* reblack() { return &reblack_; }
+  MarkingWorklist* on_hold_gray() { return &on_hold_gray_; }
+  MarkingWorklist* on_hold_reblack() { return &on_hold_reblack_; }
 
   // A list of (context, worklist) pairs that was set up at the start of
   // marking by CreateContextWorklists.
@@ -131,6 +133,8 @@ class V8_EXPORT_PRIVATE MarkingWorklists final {
 
   MarkingWorklist gray_;
   MarkingWorklist reblack_;
+  MarkingWorklist on_hold_gray_;
+  MarkingWorklist on_hold_reblack_;
 
   // Per-context worklists. Objects are in the `default_` worklist by default.
   std::vector<ContextWorklistPair> context_worklists_;
@@ -167,6 +171,10 @@ class V8_EXPORT_PRIVATE MarkingWorklists::Local final {
   inline void PushReblack(Tagged<HeapObject> object);
   inline bool PopReblack(Tagged<HeapObject>* object);
   inline bool PopGray(Tagged<HeapObject>* object);
+  inline void PushOnHoldGray(Tagged<HeapObject> object);
+  inline bool PopOnHoldGray(Tagged<HeapObject>* object);
+  inline void PushOnHoldReblack(Tagged<HeapObject> object);
+  inline bool PopOnHoldReblack(Tagged<HeapObject>* object);
   bool IsGrayMode() const { return gray_mode_; }
   void SetGrayMode(bool gray) { gray_mode_ = gray; }
 
@@ -211,6 +219,8 @@ class V8_EXPORT_PRIVATE MarkingWorklists::Local final {
   MarkingWorklist::Local other_;
   MarkingWorklist::Local gray_;
   MarkingWorklist::Local reblack_;
+  MarkingWorklist::Local on_hold_gray_;
+  MarkingWorklist::Local on_hold_reblack_;
   bool gray_mode_ = false;
   Address active_context_;
   const bool is_per_context_mode_;

@@ -162,14 +162,14 @@ class ConcurrentMarkingVisitor final
   using FullMarkingVisitorBase<
       ConcurrentMarkingVisitor>::VisitMapPointerIfNeeded;
 
-  void set_gray_edges(std::vector<std::pair<Address, Address>>* gray_edges) {
+  void set_gray_edges(std::vector<v8::GrayMarkingEdge>* gray_edges) {
     gray_edges_ = gray_edges;
   }
 
   V8_INLINE void AddStrongReferenceForReferenceSummarizer(
       Tagged<HeapObject> host, Tagged<HeapObject> obj) {
     if (V8_UNLIKELY(gray_edges_ != nullptr)) {
-      gray_edges_->emplace_back(host.ptr(), obj.ptr());
+      gray_edges_->push_back({host.ptr(), obj.ptr()});
     }
   }
 
@@ -185,7 +185,9 @@ class ConcurrentMarkingVisitor final
       if (MarkObject(key, value, target_worklist.value())) {
         return true;
       }
-    } else if (marking_state()->IsUnmarked(value)) {
+    } else if (marking_state()->IsUnmarked(value) ||
+               (heap_->gray_marking_active() &&
+                GrayBits::IsGray(heap_->isolate(), value))) {
       local_weak_objects_->next_ephemerons_local.Push(Ephemeron{key, value});
     }
     return false;
@@ -224,7 +226,7 @@ class ConcurrentMarkingVisitor final
 
   MemoryChunkLiveBytesMap* memory_chunk_live_bytes_map_;
   MemoryChunkTypedSlotsMap* memory_chunk_typed_slots_map_;
-  std::vector<std::pair<Address, Address>>* gray_edges_ = nullptr;
+  std::vector<v8::GrayMarkingEdge>* gray_edges_ = nullptr;
 
   friend class MarkingVisitorBase<ConcurrentMarkingVisitor>;
 };
@@ -237,19 +239,21 @@ struct ConcurrentMarking::TaskState {
   PretenuringHandler::PretenuringFeedbackMap local_pretenuring_feedback{
       PretenuringHandler::kInitialFeedbackCapacity};
   std::vector<Address> gray_objects;
-  std::vector<std::pair<Address, Address>> gray_edges;
+  std::vector<v8::GrayMarkingEdge> gray_edges;
 };
 
 void ConcurrentMarking::CollectGrayRecords(
-    std::vector<Address>* objects,
-    std::vector<std::pair<Address, Address>>* edges) {
+    std::vector<std::vector<Address>>* objects,
+    std::vector<std::vector<v8::GrayMarkingEdge>>* edges) {
   for (auto& task_state : task_state_) {
-    objects->insert(objects->end(), task_state->gray_objects.begin(),
-                    task_state->gray_objects.end());
-    edges->insert(edges->end(), task_state->gray_edges.begin(),
-                  task_state->gray_edges.end());
-    std::vector<Address>().swap(task_state->gray_objects);
-    std::vector<std::pair<Address, Address>>().swap(task_state->gray_edges);
+    if (!task_state->gray_objects.empty()) {
+      objects->push_back(std::move(task_state->gray_objects));
+    }
+    if (!task_state->gray_edges.empty()) {
+      edges->push_back(std::move(task_state->gray_edges));
+    }
+    task_state->gray_objects = {};
+    task_state->gray_edges = {};
   }
 }
 
@@ -470,7 +474,13 @@ void ConcurrentMarking::RunMajor(JobDelegate* delegate,
         Address addr = object.address();
 
         if (young_pending_snapshot.Contains(addr)) {
-          local_marking_worklists.PushOnHold(object);
+          if (gray) {
+            local_marking_worklists.PushOnHoldGray(object);
+          } else if (reblack) {
+            local_marking_worklists.PushOnHoldReblack(object);
+          } else {
+            local_marking_worklists.PushOnHold(object);
+          }
         } else {
           Tagged<Map> map = object->map(kAcquireLoad);
           // The marking worklist should never contain filler objects.

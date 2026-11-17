@@ -4,6 +4,8 @@
 
 #include "src/heap/heap-write-barrier.h"
 
+#include "include/v8-gray-marking.h"
+
 #include "src/heap/heap-layout-inl.h"
 #include "src/heap/heap-write-barrier-inl.h"
 #include "src/heap/heap.h"
@@ -87,6 +89,14 @@ void WriteBarrier::MarkingSlowFromCppHeapWrappable(
   // stay in sync to avoid a marked handle pointing to an unmarked object.
   SBXCHECK_EQ(table.Get(handle, kAnyCppHeapPointer),
               reinterpret_cast<Address>(object));
+  v8::GrayMarkingClient* client = heap->gray_marking_client();
+  if (object && client && client->TracesWrappers() &&
+      table.HasPointerWithTag(
+          handle, CppHeapPointerTagRange(client->WrapperTag(),
+                                         client->WrapperTag()))) {
+    marking_barrier->TraceWrapperByClient(object);
+    return;
+  }
 #endif  // V8_COMPRESS_POINTERS
 
   if (object) {

@@ -40,7 +40,7 @@ class CppMarkingState final {
         cppgc::internal::HeapObjectHeader::FromObject(instance));
   }
 
-  V8_INLINE void MarkWithoutTracing(void* instance) {
+  static V8_INLINE void MarkWithoutTracing(void* instance) {
     cppgc::internal::HeapObjectHeader& header =
         cppgc::internal::HeapObjectHeader::FromObject(instance);
     if (header.TryMarkAtomic()) {

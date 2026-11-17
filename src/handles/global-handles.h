@@ -88,6 +88,7 @@ class V8_EXPORT_PRIVATE GlobalHandles final {
   void IterateStrongRoots(RootVisitor* v);
   void IterateWeakRoots(RootVisitor* v);
   void IterateAllRoots(RootVisitor* v);
+  void IterateAllRootsInBlocks(RootVisitor* v, size_t index, size_t stride);
   void IterateAllYoungRoots(RootVisitor* v);
 
   // Marks handles that are phantom or have callbacks based on the predicate

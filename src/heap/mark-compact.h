@@ -7,6 +7,7 @@
 
 #include <vector>
 
+#include "include/v8-gray-marking.h"
 #include "absl/container/flat_hash_set.h"
 #include "include/v8-internal.h"
 #include "src/common/globals.h"
@@ -279,7 +280,6 @@ class MarkCompactCollector final {
 
   void MarkGrayRootsAfterBlackFixpoint(RootVisitor* root_visitor);
   void MarkGrayRoots(v8::GrayMarkingClient* client);
-  bool BlackenGrayEphemeronValues();
   void DrainGrayClosure();
   void ResetGrayMarking();
 
@@ -419,7 +419,9 @@ class MarkCompactCollector final {
   bool parallel_marking_ = false;
   bool linear_ephemeron_marking_ = false;
   std::vector<Address> gray_objects_;
-  std::vector<std::pair<Address, Address>> gray_edges_;
+  std::vector<v8::GrayMarkingEdge> gray_edges_;
+  std::vector<std::vector<Address>> gray_object_chunks_;
+  std::vector<std::vector<v8::GrayMarkingEdge>> gray_edge_chunks_;
 
   MarkingWorklists marking_worklists_;
   std::unique_ptr<MarkingWorklists::Local> local_marking_worklists_;

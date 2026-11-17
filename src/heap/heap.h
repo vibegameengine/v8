@@ -176,6 +176,7 @@ enum class SkipRoot {
   kWeak,
   kConservativeStack,
   kReadOnlyBuiltins,
+  kStringTable,
 };
 
 enum class EmbedderStackStateOrigin {

@@ -8,6 +8,7 @@
 #include "src/api/api-inl.h"
 
 #include <algorithm>
+#include <functional>
 #include <atomic>
 #include <iterator>
 #include <memory>
@@ -42,6 +43,7 @@
 #include "src/heap/heap-utils-inl.h"
 #include "src/heap/heap-visitor-inl.h"
 #include "src/heap/heap.h"
+#include "src/heap/heap-write-barrier-inl.h"
 #include "src/heap/incremental-marking.h"
 #include "src/heap/index-generator.h"
 #include "src/heap/large-spaces.h"
@@ -283,19 +285,19 @@ class MainMarkingVisitor final
             mark_compact_epoch, code_flush_mode, should_keep_ages_unchanged,
             code_flushing_increase) {}
 
-  void set_gray_edges(std::vector<std::pair<Address, Address>>* gray_edges) {
+  void set_gray_edges(std::vector<v8::GrayMarkingEdge>* gray_edges) {
     gray_edges_ = gray_edges;
   }
 
   V8_INLINE void AddStrongReferenceForReferenceSummarizer(
       Tagged<HeapObject> host, Tagged<HeapObject> obj) {
     if (V8_UNLIKELY(gray_edges_ != nullptr)) {
-      gray_edges_->emplace_back(host.ptr(), obj.ptr());
+      gray_edges_->push_back({host.ptr(), obj.ptr()});
     }
   }
 
  private:
-  std::vector<std::pair<Address, Address>>* gray_edges_ = nullptr;
+  std::vector<v8::GrayMarkingEdge>* gray_edges_ = nullptr;
 
   // Functions required by MarkingVisitorBase.
 
@@ -2334,9 +2336,11 @@ std::pair<size_t, size_t> MarkCompactCollector::ProcessMarkingWorklist(
     bool reblack = false;
     if (local_marking_worklists_->Pop(&object) ||
         local_marking_worklists_->PopOnHold(&object)) {
-    } else if (local_marking_worklists_->PopReblack(&object)) {
+    } else if (local_marking_worklists_->PopReblack(&object) ||
+               local_marking_worklists_->PopOnHoldReblack(&object)) {
       reblack = true;
-    } else if (local_marking_worklists_->PopGray(&object)) {
+    } else if (local_marking_worklists_->PopGray(&object) ||
+               local_marking_worklists_->PopOnHoldGray(&object)) {
       gray = true;
     } else {
       break;
@@ -2449,7 +2453,9 @@ MarkCompactCollector::ApplyEphemeronSemantics(Tagged<HeapObject> key,
       return EphemeronResult::kResolved;
     }
   } else {
-    if (marking_state_->IsMarked(value)) {
+    if (marking_state_->IsMarked(value) &&
+        !(heap_->gray_marking_active() &&
+          GrayBits::IsGray(heap_->isolate(), value))) {
       return EphemeronResult::kResolved;
     } else {
       return EphemeronResult::kUnresolved;
@@ -2695,6 +2701,59 @@ Address* GlobalSlot(const v8::Global<v8::Value>& handle) {
   return *reinterpret_cast<Address* const*>(&handle);
 }
 
+class SectionTimingRootVisitor final : public RootVisitor {
+ public:
+  explicit SectionTimingRootVisitor(RootVisitor* inner)
+      : inner_(inner), last_(v8::base::TimeTicks::Now()) {}
+
+  void VisitRootPointers(Root root, const char* description,
+                         FullObjectSlot start, FullObjectSlot end) override {
+    counts_[static_cast<int>(root)] += end - start;
+    inner_->VisitRootPointers(root, description, start, end);
+  }
+
+  void VisitCompressedRootPointers(Root root, const char* description,
+                                   OffHeapObjectSlot start,
+                                   OffHeapObjectSlot end) override {
+    counts_[static_cast<int>(root)] += end - start;
+    inner_->VisitCompressedRootPointers(root, description, start, end);
+  }
+
+  void VisitRunningCode(FullObjectSlot code_slot,
+                        FullObjectSlot istream_or_smi_zero_slot) override {
+    inner_->VisitRunningCode(code_slot, istream_or_smi_zero_slot);
+  }
+
+  void Synchronize(VisitorSynchronization::SyncTag tag) override {
+    const auto now = v8::base::TimeTicks::Now();
+    ms_[tag] += (now - last_).InMillisecondsF();
+    last_ = now;
+    inner_->Synchronize(tag);
+  }
+
+  GarbageCollector collector() const override { return inner_->collector(); }
+
+  void Print(const char* phase) {
+    const auto now = v8::base::TimeTicks::Now();
+    const double tail_ms = (now - last_).InMillisecondsF();
+    fprintf(stderr, "VGEROOTS %s tail %.3f", phase, tail_ms);
+    for (int i = 0; i < VisitorSynchronization::kNumberOfSyncTags; i++) {
+      if (ms_[i] >= 0.02 || counts_[i] > 1000) {
+        fprintf(stderr, " %s=%.3f/%zu", RootVisitor::RootName(Root(i)), ms_[i],
+                counts_[i]);
+      }
+    }
+    fprintf(stderr, "\n");
+    fflush(stderr);
+  }
+
+ private:
+  RootVisitor* inner_;
+  v8::base::TimeTicks last_;
+  double ms_[VisitorSynchronization::kNumberOfSyncTags] = {};
+  size_t counts_[static_cast<int>(Root::kNumberOfRoots)] = {};
+};
+
 class GrayRootMarkerImpl final : public v8::GrayRootMarker {
  public:
   explicit GrayRootMarkerImpl(MarkCompactCollector* collector)
@@ -2713,16 +2772,16 @@ class GrayRootMarkerImpl final : public v8::GrayRootMarker {
 
 class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
  public:
-  GrayMarkingResultImpl(MarkingState* marking_state,
-                        const std::vector<Address>& gray_objects,
-                        const v8::GrayMarkingEdge* edges, size_t edge_count,
-                        const std::vector<Address>& tables,
-                        const std::vector<v8::GrayMarkingEphemeron>& ephemerons,
-                        const std::vector<v8::GrayMarkingWeakRef>& weak_refs)
+  GrayMarkingResultImpl(
+      MarkingState* marking_state,
+      std::vector<std::vector<Address>>* object_chunks,
+      std::vector<std::vector<v8::GrayMarkingEdge>>* edge_chunks,
+      const std::vector<Address>& tables,
+      const std::vector<v8::GrayMarkingEphemeron>& ephemerons,
+      const std::vector<v8::GrayMarkingWeakRef>& weak_refs)
       : marking_state_(marking_state),
-        gray_objects_(gray_objects),
-        edges_(edges),
-        edge_count_(edge_count),
+        object_chunks_(object_chunks),
+        edge_chunks_(edge_chunks),
         tables_(tables),
         ephemerons_(ephemerons),
         weak_refs_(weak_refs) {}
@@ -2743,14 +2802,13 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
     return Cast<HeapObject>(value)->map()->prototype().ptr();
   }
 
-  const uintptr_t* GrayObjects(size_t* count) const override {
-    *count = gray_objects_.size();
-    return reinterpret_cast<const uintptr_t*>(gray_objects_.data());
-  }
-
-  const v8::GrayMarkingEdge* Edges(size_t* count) const override {
-    *count = edge_count_;
-    return edges_;
+  void TakeRecords(
+      std::vector<std::vector<uintptr_t>>* objects,
+      std::vector<std::vector<v8::GrayMarkingEdge>>* edges) const override {
+    *objects = std::move(*object_chunks_);
+    *edges = std::move(*edge_chunks_);
+    *object_chunks_ = {};
+    *edge_chunks_ = {};
   }
 
   const uintptr_t* EphemeronTables(size_t* count) const override {
@@ -2770,9 +2828,8 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
 
  private:
   MarkingState* marking_state_;
-  const std::vector<Address>& gray_objects_;
-  const v8::GrayMarkingEdge* edges_;
-  size_t edge_count_;
+  std::vector<std::vector<Address>>* object_chunks_;
+  std::vector<std::vector<v8::GrayMarkingEdge>>* edge_chunks_;
   const std::vector<Address>& tables_;
   const std::vector<v8::GrayMarkingEphemeron>& ephemerons_;
   const std::vector<v8::GrayMarkingWeakRef>& weak_refs_;
@@ -2806,45 +2863,13 @@ bool MarkCompactCollector::StartGrayMarking() {
 
 void MarkCompactCollector::ResetGrayMarking() {
   heap_->SetGrayMarkingActive(false);
-  std::vector<Address>().swap(gray_objects_);
-  std::vector<std::pair<Address, Address>>().swap(gray_edges_);
-  std::vector<Address> objects;
-  std::vector<std::pair<Address, Address>> edges;
+  gray_objects_ = {};
+  gray_edges_ = {};
+  gray_object_chunks_ = {};
+  gray_edge_chunks_ = {};
+  std::vector<std::vector<Address>> objects;
+  std::vector<std::vector<v8::GrayMarkingEdge>> edges;
   heap_->concurrent_marking()->CollectGrayRecords(&objects, &edges);
-}
-
-bool MarkCompactCollector::BlackenGrayEphemeronValues() {
-  bool changed = false;
-  Isolate* isolate = heap_->isolate();
-  local_weak_objects()->ephemeron_hash_tables_local.Publish();
-  weak_objects_.ephemeron_hash_tables.Iterate(
-      [&](Tagged<EphemeronHashTable> table) {
-        if (GrayBits::IsGray(isolate, table)) return;
-        for (InternalIndex i : table->IterateEntries()) {
-          Tagged<Object> key_object = table->KeyAt(i);
-          Tagged<Object> value_object = table->ValueAt(i);
-          if (!IsHeapObject(key_object) || !IsHeapObject(value_object)) {
-            continue;
-          }
-          Tagged<HeapObject> key = Cast<HeapObject>(key_object);
-          Tagged<HeapObject> value = Cast<HeapObject>(value_object);
-          if (!MarkingHelper::IsMarkedOrAlwaysLive(heap_, marking_state_,
-                                                   key) ||
-              GrayBits::IsGray(isolate, key) ||
-              !GrayBits::IsGray(isolate, value)) {
-            continue;
-          }
-          const auto target_worklist =
-              MarkingHelper::ShouldMarkObject(heap_, value);
-          if (target_worklist &&
-              MarkingHelper::TryMarkAndPush(heap_, local_marking_worklists_.get(),
-                                            marking_state_,
-                                            target_worklist.value(), value)) {
-            changed = true;
-          }
-        }
-      });
-  return changed;
 }
 
 void MarkCompactCollector::DrainGrayClosure() {
@@ -2875,25 +2900,39 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
   const bool concurrent_gray = heap_->gray_marking_active();
   if (!concurrent_gray) heap_->SetGrayMarkingActive(true);
   MarkGrayRoots(client);
+  const auto t_roots = v8::base::TimeTicks::Now();
   DrainGrayClosure();
-  while (BlackenGrayEphemeronValues()) {
-    DrainGrayClosure();
-  }
+  const auto t_drain = v8::base::TimeTicks::Now();
   CHECK(local_marking_worklists_->IsEmpty());
   CHECK(local_weak_objects()->current_ephemerons_local.IsLocalAndGlobalEmpty());
   CHECK(IsCppHeapMarkingFinished(heap_, local_marking_worklists_.get()));
-  heap_->concurrent_marking()->CollectGrayRecords(&gray_objects_,
-                                                  &gray_edges_);
-  const size_t recorded_objects = gray_objects_.size();
+  gray_object_chunks_.push_back(std::move(gray_objects_));
+  gray_edge_chunks_.push_back(std::move(gray_edges_));
+  gray_objects_ = {};
+  gray_edges_ = {};
+  heap_->concurrent_marking()->CollectGrayRecords(&gray_object_chunks_,
+                                                  &gray_edge_chunks_);
+  const auto t_collect = v8::base::TimeTicks::Now();
+  size_t recorded_objects = 0;
+  size_t gray_object_count = 0;
+  size_t gray_edge_count = 0;
   {
     Isolate* isolate = heap_->isolate();
-    size_t kept = 0;
-    for (Address address : gray_objects_) {
-      if (GrayBits::IsGray(isolate, Cast<HeapObject>(Tagged<Object>(address)))) {
-        gray_objects_[kept++] = address;
+    for (std::vector<Address>& chunk : gray_object_chunks_) {
+      recorded_objects += chunk.size();
+      size_t kept = 0;
+      for (Address address : chunk) {
+        if (GrayBits::IsGray(isolate,
+                             Cast<HeapObject>(Tagged<Object>(address)))) {
+          chunk[kept++] = address;
+        }
       }
+      chunk.resize(kept);
+      gray_object_count += kept;
     }
-    gray_objects_.resize(kept);
+    for (const std::vector<v8::GrayMarkingEdge>& chunk : gray_edge_chunks_) {
+      gray_edge_count += chunk.size();
+    }
   }
   const auto t_closure = v8::base::TimeTicks::Now();
 
@@ -2928,30 +2967,26 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
   local_weak_objects()->js_weak_refs_local.Publish();
   weak_objects_.js_weak_refs.Iterate(
       [&](Tagged<JSWeakRef> weak_ref) { add_weak_ref(weak_ref); });
-  for (Address address : gray_objects_) {
-    Tagged<Object> object(address);
-    if (IsJSWeakRef(object)) add_weak_ref(Cast<JSWeakRef>(object));
-  }
 
-  static_assert(sizeof(v8::GrayMarkingEdge) == sizeof(gray_edges_[0]));
-  static_assert(offsetof(v8::GrayMarkingEdge, to) == sizeof(Address));
-  const v8::GrayMarkingEdge* edges =
-      reinterpret_cast<const v8::GrayMarkingEdge*>(gray_edges_.data());
 
   if (gray_log) {
     const auto t_end = v8::base::TimeTicks::Now();
     fprintf(stderr,
-            "VGEGRAYV8 concurrent %d closure %.3f weak %.3f recorded %zu "
+            "VGEGRAYV8 concurrent %d roots %.3f drain %.3f collect %.3f "
+            "filter %.3f closure %.3f weak %.3f recorded %zu "
             "objects %zu edges %zu tables %zu ephemerons %zu weak_refs %zu\n",
-            concurrent_gray, (t_closure - t_start).InMillisecondsF(),
+            concurrent_gray, (t_roots - t_start).InMillisecondsF(),
+            (t_drain - t_roots).InMillisecondsF(),
+            (t_collect - t_drain).InMillisecondsF(),
+            (t_closure - t_collect).InMillisecondsF(),
+            (t_closure - t_start).InMillisecondsF(),
             (t_end - t_closure).InMillisecondsF(), recorded_objects,
-            gray_objects_.size(),
-            gray_edges_.size(), tables.size(), ephemerons.size(),
-            weak_refs.size());
+            gray_object_count, gray_edge_count, tables.size(),
+            ephemerons.size(), weak_refs.size());
     fflush(stderr);
   }
-  GrayMarkingResultImpl result(marking_state_, gray_objects_, edges,
-                               gray_edges_.size(), tables, ephemerons,
+  GrayMarkingResultImpl result(marking_state_, &gray_object_chunks_,
+                               &gray_edge_chunks_, tables, ephemerons,
                                weak_refs);
   client->GrayMarkingFinished(result);
 
@@ -6068,6 +6103,44 @@ class RememberedSetUpdatingItem : public UpdatingItem {
   const bool record_old_to_shared_slots_;
 };
 
+class RootsUpdatingItem final : public UpdatingItem {
+ public:
+  RootsUpdatingItem(Heap* heap, std::function<void(RootVisitor*)> visit)
+      : heap_(heap), visit_(std::move(visit)) {}
+
+  void Process() override {
+    PointersUpdatingVisitor visitor(heap_);
+    visit_(&visitor);
+  }
+
+ private:
+  Heap* heap_;
+  std::function<void(RootVisitor*)> visit_;
+};
+
+void CollectRootsUpdatingItems(
+    std::vector<std::unique_ptr<UpdatingItem>>* items, Heap* heap) {
+  constexpr size_t kGlobalHandleStride = 8;
+  GlobalHandles* global_handles = heap->isolate()->global_handles();
+  for (size_t i = 0; i < kGlobalHandleStride; ++i) {
+    items->emplace_back(std::make_unique<RootsUpdatingItem>(
+        heap, [global_handles, i](RootVisitor* v) {
+          global_handles->IterateAllRootsInBlocks(v, i, kGlobalHandleStride);
+        }));
+  }
+  if (!heap->isolate()->OwnsStringTables()) return;
+  constexpr int kStringTableChunk = 8192;
+  StringTable* string_table = heap->isolate()->string_table();
+  const int capacity = string_table->Capacity();
+  for (int start = 0; start < capacity; start += kStringTableChunk) {
+    const int end = std::min(capacity, start + kStringTableChunk);
+    items->emplace_back(std::make_unique<RootsUpdatingItem>(
+        heap, [string_table, start, end](RootVisitor* v) {
+          string_table->IterateElementsRange(v, start, end);
+        }));
+  }
+}
+
 template <typename IterateableSpace>
 void CollectRememberedSetUpdatingItems(
     std::vector<std::unique_ptr<UpdatingItem>>* items,
@@ -6096,11 +6169,26 @@ void MarkCompactCollector::UpdatePointersAfterEvacuation() {
              GCTracer::Scope::MC_EVACUATE_UPDATE_POINTERS_TO_NEW_ROOTS);
     // The external string table is updated at the end.
     PointersUpdatingVisitor updating_visitor(heap_);
-    heap_->IterateRootsIncludingClients(
-        &updating_visitor,
-        base::EnumSet<SkipRoot>{SkipRoot::kExternalStringTable,
-                                SkipRoot::kConservativeStack,
-                                SkipRoot::kReadOnlyBuiltins});
+    static const bool roots_log = getenv("VGE_GC_LOG") != nullptr;
+    if (V8_UNLIKELY(roots_log)) {
+      SectionTimingRootVisitor timed(&updating_visitor);
+      heap_->IterateRootsIncludingClients(
+          &timed,
+          base::EnumSet<SkipRoot>{SkipRoot::kExternalStringTable,
+                                  SkipRoot::kConservativeStack,
+                                  SkipRoot::kReadOnlyBuiltins,
+                                  SkipRoot::kGlobalHandles,
+                                  SkipRoot::kStringTable});
+      timed.Print("to_new_roots");
+    } else {
+      heap_->IterateRootsIncludingClients(
+          &updating_visitor,
+          base::EnumSet<SkipRoot>{SkipRoot::kExternalStringTable,
+                                  SkipRoot::kConservativeStack,
+                                  SkipRoot::kReadOnlyBuiltins,
+                                  SkipRoot::kGlobalHandles,
+                                  SkipRoot::kStringTable});
+    }
   }
 
   {
@@ -6114,6 +6202,7 @@ void MarkCompactCollector::UpdatePointersAfterEvacuation() {
              GCTracer::Scope::MC_EVACUATE_UPDATE_POINTERS_SLOTS_MAIN);
     std::vector<std::unique_ptr<UpdatingItem>> updating_items;
 
+    CollectRootsUpdatingItems(&updating_items, heap_);
     CollectRememberedSetUpdatingItems(&updating_items, heap_->old_space());
     CollectRememberedSetUpdatingItems(&updating_items, heap_->code_space());
     if (heap_->shared_space()) {
@@ -6695,6 +6784,14 @@ Local<Value> InnerGlobalOfProxy(Isolate* isolate, Local<Value> proxy) {
       internal::Cast<internal::JSAny>(
           internal::Cast<internal::HeapObject>(object)->map()->prototype()),
       i_isolate));
+}
+
+void MarkGlobalDuringMarking(Isolate* isolate, const Global<Value>& handle) {
+  if (handle.IsEmpty()) return;
+  internal::Isolate* i_isolate = reinterpret_cast<internal::Isolate*>(isolate);
+  if (!i_isolate->heap()->incremental_marking()->IsMajorMarking()) return;
+  internal::WriteBarrier::MarkingFromTracedHandle(
+      internal::Tagged<internal::Object>(*internal::GlobalSlot(handle)));
 }
 
 bool IsGlobalInYoungGeneration(const Global<Value>& handle) {

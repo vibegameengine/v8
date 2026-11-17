@@ -208,15 +208,15 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitEmbeddedPointer(
     return;
   }
 
-  if (!concrete_visitor()->marking_state()->IsMarked(object)) {
-    Tagged<Code> code = UncheckedCast<Code>(host->raw_code(kAcquireLoad));
-    if (code->IsWeakObject(object)) {
+  Tagged<Code> code = UncheckedCast<Code>(host->raw_code(kAcquireLoad));
+  if (code->IsWeakObject(object)) {
+    if (!concrete_visitor()->marking_state()->IsMarked(object)) {
       local_weak_objects_->weak_objects_in_code_local.Push(
           HeapObjectAndCode{object, code});
       concrete_visitor()->AddWeakReferenceForReferenceSummarizer(host, object);
-    } else {
-      MarkObject(host, object, target_worklist.value());
     }
+  } else {
+    MarkObject(host, object, target_worklist.value());
   }
   concrete_visitor()->RecordRelocSlot(host, rinfo, object);
 }
@@ -316,6 +316,18 @@ class WrapperMarker final : public v8::GrayWrapperMarker {
                                   target_worklist.value(), heap_object);
   }
 
+  void Mark(const v8::Global<v8::Value>& handle) override {
+    if (handle.IsEmpty()) return;
+    Tagged<Object> object(**reinterpret_cast<Address* const*>(&handle));
+    if (!IsHeapObject(object)) return;
+    Tagged<HeapObject> heap_object = Cast<HeapObject>(object);
+    const auto target_worklist =
+        MarkingHelper::ShouldMarkObject(heap_, heap_object);
+    if (!target_worklist) return;
+    MarkingHelper::TryMarkAndPush(heap_, worklists_, marking_state_,
+                                  target_worklist.value(), heap_object);
+  }
+
  private:
   Heap* heap_;
   MarkingWorklists::Local* worklists_;
@@ -350,8 +362,7 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitCppHeapPointer(
   if (cpp_heap_pointer) {
     if (traced_by_client) {
       void* wrappable = reinterpret_cast<void*>(cpp_heap_pointer);
-      local_marking_worklists_->cpp_marking_state()->MarkWithoutTracing(
-          wrappable);
+      CppMarkingState::MarkWithoutTracing(wrappable);
       WrapperMarker marker(heap_, local_marking_worklists_,
                            concrete_visitor()->marking_state());
       client->TraceWrapper(wrappable, marker);
@@ -811,7 +822,10 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitEphemeronHashTable(
 
         // Revisit ephemerons with both key and value unreachable at end
         // of concurrent marking cycle.
-        if (concrete_visitor()->marking_state()->IsUnmarked(value)) {
+        if (concrete_visitor()->marking_state()->IsUnmarked(value) ||
+            (!local_marking_worklists_->IsGrayMode() &&
+             heap_->gray_marking_active() &&
+             GrayBits::IsGray(heap_->isolate(), value))) {
           if (V8_LIKELY(!use_key_to_values)) {
             local_weak_objects_->next_ephemerons_local.Push(
                 Ephemeron{key, value});
@@ -841,6 +855,9 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitJSWeakRef(
       // didn't visit it.
       ObjectSlot slot(&weak_ref->target_);
       concrete_visitor()->RecordSlot(weak_ref, slot, target);
+      if (V8_UNLIKELY(local_marking_worklists_->IsGrayMode())) {
+        local_weak_objects_->js_weak_refs_local.Push(weak_ref);
+      }
     } else {
       // JSWeakRef points to a potentially dead object. We have to process them
       // when we know the liveness of the whole transitive closure.

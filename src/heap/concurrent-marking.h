@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 
+#include "include/v8-gray-marking.h"
 #include "include/v8-platform.h"
 #include "src/base/atomic-utils.h"
 #include "src/base/platform/condition-variable.h"
@@ -71,8 +72,9 @@ class V8_EXPORT_PRIVATE ConcurrentMarking {
 
   size_t TotalMarkedBytes();
 
-  void CollectGrayRecords(std::vector<Address>* objects,
-                          std::vector<std::pair<Address, Address>>* edges);
+  void CollectGrayRecords(
+      std::vector<std::vector<Address>>* objects,
+      std::vector<std::vector<v8::GrayMarkingEdge>>* edges);
 
   void set_another_ephemeron_iteration(bool another_ephemeron_iteration) {
     another_ephemeron_iteration_.store(another_ephemeron_iteration);
