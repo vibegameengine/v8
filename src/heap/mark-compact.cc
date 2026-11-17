@@ -841,6 +841,11 @@ void MarkCompactCollector::Prepare() {
   }
 }
 
+double g_vge_main_cpp_ms = 0;
+double g_vge_main_v8_ms = 0;
+size_t g_vge_main_v8_objects = 0;
+double g_vge_cpp_join_ms = 0;
+
 void MarkCompactCollector::FinishConcurrentMarking() {
   // FinishConcurrentMarking is called for both, concurrent and parallel,
   // marking. It is safe to call this function when tasks are already finished.
@@ -851,7 +856,10 @@ void MarkCompactCollector::FinishConcurrentMarking() {
     heap_->concurrent_marking()->FlushMemoryChunkData();
     heap_->concurrent_marking()->FlushNativeContexts(&native_context_stats_);
   }
+  const auto cpp_start = v8::base::TimeTicks::Now();
   CppHeap::From(heap_->cpp_heap_)->FinishConcurrentMarkingIfNeeded();
+  g_vge_cpp_join_ms +=
+      (v8::base::TimeTicks::Now() - cpp_start).InMillisecondsF();
 }
 
 void MarkCompactCollector::VerifyMarking() {
@@ -2157,6 +2165,8 @@ void MarkCompactCollector::MarkObjectsFromClientHeap(Isolate* client) {
 #endif  // V8_ENABLE_SANDBOX
 }
 
+void VgeTakeConcurrentVisits(size_t* black, size_t* gray, size_t* reblack);
+
 bool MarkCompactCollector::MarkTransitiveClosureFixpoint() {
   int iterations = 0;
 
@@ -2219,15 +2229,47 @@ bool MarkCompactCollector::MarkTransitiveClosureFixpoint() {
     return process_ephemerons_to_fixpoint();
   }
 
+  static const bool closure_log = getenv("VGE_GC_LOG") != nullptr;
+  double reschedule_ms = 0, drain_ms = 0, join_ms = 0;
+  int rounds = 0;
+  size_t visits_black = 0, visits_gray = 0, visits_reblack = 0;
+  if (V8_UNLIKELY(closure_log)) {
+    VgeTakeConcurrentVisits(&visits_black, &visits_gray, &visits_reblack);
+  }
+  g_vge_main_cpp_ms = 0;
+  g_vge_main_v8_ms = 0;
+  g_vge_main_v8_objects = 0;
+  g_vge_cpp_join_ms = 0;
   do {
+    const auto c0 = v8::base::TimeTicks::Now();
     heap_->concurrent_marking()->RescheduleJobIfNeeded(
         GarbageCollector::MARK_COMPACTOR, TaskPriority::kUserBlocking);
+    const auto c1 = v8::base::TimeTicks::Now();
 
     // Drain marking worklist and process ephemerons in a loop until either a
     // fixpoint or the maximum number of iterations is reached.
     const bool reached_fixpoint = process_ephemerons_to_fixpoint();
+    const auto c2 = v8::base::TimeTicks::Now();
 
     FinishConcurrentMarking();
+    const auto c3 = v8::base::TimeTicks::Now();
+    reschedule_ms += (c1 - c0).InMillisecondsF();
+    drain_ms += (c2 - c1).InMillisecondsF();
+    join_ms += (c3 - c2).InMillisecondsF();
+    rounds++;
+    if (V8_UNLIKELY(closure_log)) {
+      VgeTakeConcurrentVisits(&visits_black, &visits_gray, &visits_reblack);
+      fprintf(stderr,
+              "VGECLOSURE rounds %d reschedule %.3f drain %.3f join %.3f "
+              "ephemeron_iterations %d worker_black %zu worker_gray %zu "
+              "worker_reblack %zu main_cpp %.3f main_v8 %.3f main_objects "
+              "%zu cpp_join %.3f isolate %p\n",
+              rounds, reschedule_ms, drain_ms, join_ms, iterations,
+              visits_black, visits_gray, visits_reblack, g_vge_main_cpp_ms,
+              g_vge_main_v8_ms, g_vge_main_v8_objects, g_vge_cpp_join_ms,
+              static_cast<void*>(heap_->isolate()));
+      fflush(stderr);
+    }
 
     if (!reached_fixpoint) {
       return false;
@@ -2251,7 +2293,9 @@ bool MarkCompactCollector::ReachTransitiveClosureWithEmbedder() {
   size_t total_objects_processed = 0;
 
   do {
+    const auto e0 = v8::base::TimeTicks::Now();
     ProcessCppHeapWorklist();
+    const auto e1 = v8::base::TimeTicks::Now();
 
     // Drain marking worklist and push discovered ephemerons into
     // next_ephemerons.
@@ -2259,6 +2303,9 @@ bool MarkCompactCollector::ReachTransitiveClosureWithEmbedder() {
     std::tie(std::ignore, objects_processed) =
         ProcessMarkingWorklist<mode>(v8::base::TimeDelta::Max(), SIZE_MAX);
     total_objects_processed += objects_processed;
+    g_vge_main_cpp_ms += (e1 - e0).InMillisecondsF();
+    g_vge_main_v8_ms += (v8::base::TimeTicks::Now() - e1).InMillisecondsF();
+    g_vge_main_v8_objects += objects_processed;
   } while (!local_marking_worklists_->IsEmpty() ||
            !IsCppHeapMarkingFinished(heap_, local_marking_worklists_.get()));
   return total_objects_processed > 0;
@@ -2445,7 +2492,22 @@ MarkCompactCollector::ApplyEphemeronSemantics(Tagged<HeapObject> key,
     return EphemeronResult::kResolved;
   }
 
-  if (MarkingHelper::IsMarkedOrAlwaysLive(heap_, marking_state_, key)) {
+  const bool key_marked =
+      MarkingHelper::IsMarkedOrAlwaysLive(heap_, marking_state_, key);
+  const bool key_gray = key_marked && heap_->gray_marking_active() &&
+                        GrayBits::IsGray(heap_->isolate(), key);
+  if (key_gray) {
+    if (marking_state_->IsUnmarked(value)) {
+      const bool gray_mode = local_marking_worklists_->IsGrayMode();
+      local_marking_worklists_->SetGrayMode(true);
+      MarkingHelper::TryMarkAndPush(heap_, local_marking_worklists_.get(),
+                                    marking_state_, target_worklist.value(),
+                                    value);
+      local_marking_worklists_->SetGrayMode(gray_mode);
+    }
+    return EphemeronResult::kUnresolved;
+  }
+  if (key_marked) {
     if (MarkingHelper::TryMarkAndPush(heap_, local_marking_worklists_.get(),
                                       marking_state_, target_worklist.value(),
                                       value)) {
@@ -2607,12 +2669,90 @@ void MarkCompactCollector::RetainMaps() {
   }
 }
 
+namespace {
+
+class VgeRootCensusVisitor final : public RootVisitor {
+ public:
+  VgeRootCensusVisitor(Isolate* isolate, MarkingState* marking_state,
+                       RootVisitor* inner)
+      : isolate_(isolate), marking_state_(marking_state), inner_(inner) {}
+
+  void VisitRootPointers(Root root, const char* description,
+                         FullObjectSlot start, FullObjectSlot end) override {
+    for (FullObjectSlot p = start; p < end; ++p) Count(root, *p);
+    inner_->VisitRootPointers(root, description, start, end);
+  }
+
+  void VisitCompressedRootPointers(Root root, const char* description,
+                                   OffHeapObjectSlot start,
+                                   OffHeapObjectSlot end) override {
+    for (OffHeapObjectSlot p = start; p < end; ++p) Count(root, p.load(isolate_));
+    inner_->VisitCompressedRootPointers(root, description, start, end);
+  }
+
+  void VisitRunningCode(FullObjectSlot code_slot,
+                        FullObjectSlot istream_or_smi_zero_slot) override {
+    inner_->VisitRunningCode(code_slot, istream_or_smi_zero_slot);
+  }
+
+  void Synchronize(VisitorSynchronization::SyncTag tag) override {
+    inner_->Synchronize(tag);
+  }
+
+  GarbageCollector collector() const override { return inner_->collector(); }
+
+  void Print() const {
+    fprintf(stderr, "VGEROOTCENSUS");
+    for (int i = 0; i < static_cast<int>(Root::kNumberOfRoots); i++) {
+      if (gray_[i] || unmarked_[i]) {
+        fprintf(stderr, " %s=gray%zu/unmarked%zu",
+                RootVisitor::RootName(static_cast<Root>(i)), gray_[i],
+                unmarked_[i]);
+      }
+    }
+    fprintf(stderr, "\n");
+    fflush(stderr);
+  }
+
+ private:
+  void Count(Root root, Tagged<Object> object) {
+    if (!IsHeapObject(object)) return;
+    Tagged<HeapObject> heap_object = Cast<HeapObject>(object);
+    if (HeapLayout::InReadOnlySpace(heap_object)) return;
+    if (GrayBits::IsGray(isolate_, heap_object)) {
+      gray_[static_cast<int>(root)]++;
+    } else if (!marking_state_->IsMarked(heap_object)) {
+      unmarked_[static_cast<int>(root)]++;
+      fprintf(stderr, "VGEUNMARKEDROOT %s type %d size %d\n",
+              RootVisitor::RootName(root),
+              static_cast<int>(heap_object->map()->instance_type()),
+              heap_object->Size());
+    }
+  }
+
+  Isolate* isolate_;
+  MarkingState* marking_state_;
+  RootVisitor* inner_;
+  size_t gray_[static_cast<int>(Root::kNumberOfRoots)] = {};
+  size_t unmarked_[static_cast<int>(Root::kNumberOfRoots)] = {};
+};
+
+}  // namespace
+
+std::atomic<int> g_vge_seed_budget{0};
+std::atomic<int> g_vge_seed_thread{0};
+
 void MarkCompactCollector::MarkLiveObjects() {
   TRACE_GC_ARG1(heap_->tracer(), GCTracer::Scope::MC_MARK,
                 "UseBackgroundThreads", UseBackgroundThreadsInCycle());
 
   static const bool atomic_log = getenv("VGE_GC_LOG") != nullptr;
   const auto a_start = v8::base::TimeTicks::Now();
+  if (V8_UNLIKELY(atomic_log)) {
+    g_vge_seed_thread.store(base::OS::GetCurrentThreadId(),
+                            std::memory_order_relaxed);
+    g_vge_seed_budget.store(30, std::memory_order_relaxed);
+  }
   const size_t a_main0 = main_marked_bytes_;
   const size_t a_conc0 = heap_->concurrent_marking()->TotalMarkedBytes();
   double a_gray_ms = 0;
@@ -2638,18 +2778,56 @@ void MarkCompactCollector::MarkLiveObjects() {
   state_ = MARK_LIVE_OBJECTS;
 #endif
 
+  auto count_work = [this](size_t* black, size_t* reblack, size_t* hold) {
+    *black = 0;
+    *reblack = 0;
+    *hold = 0;
+    marking_worklists_.default_worklist()->Iterate(
+        [black](Tagged<HeapObject>) { (*black)++; });
+    marking_worklists_.reblack()->Iterate(
+        [reblack](Tagged<HeapObject>) { (*reblack)++; });
+    marking_worklists_.on_hold_reblack()->Iterate(
+        [hold](Tagged<HeapObject>) { (*hold)++; });
+  };
+  size_t w_black[4] = {}, w_reblack[4] = {}, w_hold[4] = {};
+  if (V8_UNLIKELY(atomic_log)) {
+    count_work(&w_black[0], &w_reblack[0], &w_hold[0]);
+    if (w_reblack[0]) {
+      fprintf(stderr, "VGESEEDS");
+      marking_worklists_.reblack()->Iterate([](Tagged<HeapObject> seed) {
+        fprintf(stderr, " %d/%d", static_cast<int>(seed->map()->instance_type()),
+                seed->Size());
+      });
+      fprintf(stderr, "\n");
+      fflush(stderr);
+    }
+  }
   const auto a_stopped = v8::base::TimeTicks::Now();
+  if (heap_->gray_marking_active()) {
+    std::vector<Address> stale_seeds;
+    DeferredReblack::Take(&stale_seeds);
+    DeferredReblack::SetActive(true);
+  }
   CppHeap::From(heap_->cpp_heap_)
       ->EnterFinalPause(heap_->embedder_stack_state_);
   const auto a_final_pause = v8::base::TimeTicks::Now();
+  if (V8_UNLIKELY(atomic_log)) count_work(&w_black[1], &w_reblack[1], &w_hold[1]);
 
   RootMarkingVisitor root_visitor(this);
 
   {
     TRACE_GC(heap_->tracer(), GCTracer::Scope::MC_MARK_ROOTS);
-    MarkRoots(&root_visitor);
+    if (V8_UNLIKELY(atomic_log)) {
+      VgeRootCensusVisitor census(heap_->isolate(), marking_state_,
+                                  &root_visitor);
+      MarkRoots(&census);
+      census.Print();
+    } else {
+      MarkRoots(&root_visitor);
+    }
   }
   const auto a_roots = v8::base::TimeTicks::Now();
+  if (V8_UNLIKELY(atomic_log)) count_work(&w_black[2], &w_reblack[2], &w_hold[2]);
 
   {
     TRACE_GC(heap_->tracer(), GCTracer::Scope::MC_MARK_CLIENT_HEAPS);
@@ -2662,6 +2840,16 @@ void MarkCompactCollector::MarkLiveObjects() {
   }
 
   const auto a_retain = v8::base::TimeTicks::Now();
+  if (V8_UNLIKELY(atomic_log)) {
+    count_work(&w_black[3], &w_reblack[3], &w_hold[3]);
+    fprintf(stderr,
+            "VGEWORK start %zu/%zu/%zu final_pause %zu/%zu/%zu roots "
+            "%zu/%zu/%zu retain %zu/%zu/%zu\n",
+            w_black[0], w_reblack[0], w_hold[0], w_black[1], w_reblack[1],
+            w_hold[1], w_black[2], w_reblack[2], w_hold[2], w_black[3],
+            w_reblack[3], w_hold[3]);
+    fflush(stderr);
+  }
   if (v8_flags.parallel_marking && UseBackgroundThreadsInCycle()) {
     TRACE_GC(heap_->tracer(), GCTracer::Scope::MC_MARK_FULL_CLOSURE_PARALLEL);
     parallel_marking_ = true;
@@ -2710,6 +2898,8 @@ void MarkCompactCollector::MarkLiveObjects() {
               (main_marked_bytes_ - a_main1) / KB, linear_ephemeron_marking_);
       fflush(stderr);
     }
+    g_vge_seed_budget.store(0, std::memory_order_relaxed);
+    DeferredReblack::SetActive(false);
     const auto a_gray_start = v8::base::TimeTicks::Now();
     MarkGrayRootsAfterBlackFixpoint(&root_visitor);
     a_gray_ms = (v8::base::TimeTicks::Now() - a_gray_start).InMillisecondsF();
@@ -2828,14 +3018,16 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
       const std::vector<Address>& tables,
       const std::vector<v8::GrayMarkingEphemeron>& ephemerons,
       const std::vector<v8::GrayMarkingWeakRef>& weak_refs,
-      const std::vector<v8::GrayMarkingHandle>& handles)
+      const std::vector<v8::GrayMarkingHandle>& handles,
+      const std::vector<Address>& reblack_seeds)
       : marking_state_(marking_state),
         object_chunks_(object_chunks),
         edge_chunks_(edge_chunks),
         tables_(tables),
         ephemerons_(ephemerons),
         weak_refs_(weak_refs),
-        handles_(handles) {}
+        handles_(handles),
+        reblack_seeds_(reblack_seeds) {}
 
   uintptr_t AddressOf(const v8::Global<v8::Value>& handle) const override {
     return handle.IsEmpty() ? 0 : *GlobalSlot(handle);
@@ -2888,6 +3080,11 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
     return handles_.data();
   }
 
+  const uintptr_t* ReblackSeeds(size_t* count) const override {
+    *count = reblack_seeds_.size();
+    return reinterpret_cast<const uintptr_t*>(reblack_seeds_.data());
+  }
+
  private:
   MarkingState* marking_state_;
   std::vector<std::vector<Address>>* object_chunks_;
@@ -2896,6 +3093,7 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
   const std::vector<v8::GrayMarkingEphemeron>& ephemerons_;
   const std::vector<v8::GrayMarkingWeakRef>& weak_refs_;
   const std::vector<v8::GrayMarkingHandle>& handles_;
+  const std::vector<Address>& reblack_seeds_;
 };
 
 struct GrayHandleCollector {
@@ -2931,6 +3129,25 @@ void MarkCompactCollector::MarkGrayRoots(v8::GrayMarkingClient* client) {
 bool MarkCompactCollector::StartGrayMarking() {
   v8::GrayMarkingClient* client = heap_->gray_marking_client();
   if (!client || heap_->gray_marking_active()) return false;
+  if (!heap_->ShouldReduceMemory() && v8_flags.retain_maps_for_n_gc != 0) {
+    for (Tagged<WeakArrayList> retained_maps : heap_->FindAllRetainedMaps()) {
+      const uint32_t length = retained_maps->length().value();
+      for (uint32_t i = 0; i < length; i += 2) {
+        Tagged<HeapObject> map_object;
+        if (!retained_maps->Get(i).GetHeapObjectIfWeak(&map_object)) continue;
+        Tagged<Map> map = Cast<Map>(map_object);
+        const int age = retained_maps->Get(i + 1).ToSmi().value();
+        if (MarkingHelper::IsUnmarkedAndNotAlwaysLive(heap_, marking_state_,
+                                                      map) &&
+            ShouldRetainMap(heap_, marking_state_, map, age) &&
+            MarkingHelper::ShouldMarkObject(heap_, map)) {
+          MarkingHelper::TryMarkAndPush(
+              heap_, local_marking_worklists_.get(), marking_state_,
+              MarkingHelper::WorklistTarget::kRegular, map);
+        }
+      }
+    }
+  }
   heap_->SetGrayMarkingActive(true);
   MarkGrayRoots(client);
   local_marking_worklists_->ShareWork();
@@ -3070,9 +3287,11 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
         class_id, &GrayHandleCollector::Visit, &collector);
   }
   const auto t_handles1 = v8::base::TimeTicks::Now();
+  std::vector<Address> reblack_seeds;
+  DeferredReblack::Take(&reblack_seeds);
   GrayMarkingResultImpl result(marking_state_, &gray_object_chunks_,
                                &gray_edge_chunks_, tables, ephemerons,
-                               weak_refs, gray_handles);
+                               weak_refs, gray_handles, reblack_seeds);
   client->GrayMarkingFinished(result);
   const auto t_client = v8::base::TimeTicks::Now();
 
@@ -3522,6 +3741,31 @@ class SharedStructTypeRegistryCleaner final : public RootVisitor {
 void MarkCompactCollector::ClearNonLiveReferences() {
   TRACE_GC(heap_->tracer(), GCTracer::Scope::MC_CLEAR);
 
+  static const bool clear_log = getenv("VGE_GC_LOG") != nullptr;
+  if (V8_UNLIKELY(clear_log)) {
+    local_weak_objects()->transition_arrays_local.Publish();
+    local_weak_objects()->weak_references_trivial_local.Publish();
+    size_t arrays = 0;
+    std::unordered_set<Address> unique_arrays;
+    weak_objects_.transition_arrays.Iterate(
+        [&](Tagged<TransitionArray> array) {
+          arrays++;
+          unique_arrays.insert(array.ptr());
+        });
+    size_t refs = 0;
+    std::unordered_set<Address> unique_refs;
+    weak_objects_.weak_references_trivial.Iterate(
+        [&](HeapObjectAndSlot slot) {
+          refs++;
+          unique_refs.insert(slot.slot.address());
+        });
+    fprintf(stderr,
+            "VGECLEARLISTS transition_arrays %zu unique %zu weak_refs %zu "
+            "unique %zu isolate %p\n",
+            arrays, unique_arrays.size(), refs, unique_refs.size(),
+            static_cast<void*>(heap_->isolate()));
+    fflush(stderr);
+  }
   auto parallel_clearing_job = std::make_unique<ParallelClearingJob>(this);
   Isolate* const isolate = heap_->isolate();
   std::atomic<int> string_table_removed_count{0};

@@ -56,6 +56,10 @@
 namespace v8 {
 namespace internal {
 
+std::atomic<size_t> g_vge_black_visits{0};
+std::atomic<size_t> g_vge_gray_visits{0};
+std::atomic<size_t> g_vge_reblack_visits{0};
+
 // This class caches page live bytes during concurrent marking. This
 // avoids costly CAS operations on MutablePage::live_byte_count_ for
 // each traced object.
@@ -178,7 +182,23 @@ class ConcurrentMarkingVisitor final
   // Implements ephemeron semantics: Marks value if key is already reachable.
   // Returns true if value was actually marked.
   bool ProcessEphemeron(Tagged<HeapObject> key, Tagged<HeapObject> value) {
-    if (marking_state()->IsMarked(key)) {
+    const bool key_marked = marking_state()->IsMarked(key);
+    if (key_marked && heap_->gray_marking_active() &&
+        GrayBits::IsGray(heap_->isolate(), key)) {
+      if (marking_state()->IsUnmarked(value)) {
+        const auto target_worklist =
+            MarkingHelper::ShouldMarkObject(heap_, value);
+        if (target_worklist) {
+          const bool gray_mode = local_marking_worklists_->IsGrayMode();
+          local_marking_worklists_->SetGrayMode(true);
+          MarkObject(key, value, target_worklist.value());
+          local_marking_worklists_->SetGrayMode(gray_mode);
+        }
+      }
+      local_weak_objects_->next_ephemerons_local.Push(Ephemeron{key, value});
+      return false;
+    }
+    if (key_marked) {
       const auto target_worklist =
           MarkingHelper::ShouldMarkObject(heap_, value);
       DCHECK(target_worklist.has_value());
@@ -447,6 +467,7 @@ void ConcurrentMarking::RunMajor(JobDelegate* delegate,
     while (!done) {
       size_t current_marked_bytes = 0;
       int objects_processed = 0;
+      size_t black_visits = 0, gray_visits = 0, reblack_visits = 0;
       while (current_marked_bytes < kBytesUntilInterruptCheck &&
              objects_processed < kObjectsUntilInterruptCheck) {
         Tagged<HeapObject> object;
@@ -494,8 +515,10 @@ void ConcurrentMarking::RunMajor(JobDelegate* delegate,
           }
           size_t visited_size;
           if (V8_UNLIKELY(reblack)) {
+            reblack_visits++;
             visited_size = visitor.VisitReblack(map, object);
           } else if (V8_UNLIKELY(gray)) {
+            gray_visits++;
             task_state->gray_objects.push_back(object.ptr());
             local_marking_worklists.SetGrayMode(true);
             visitor.set_gray_edges(&task_state->gray_edges);
@@ -503,6 +526,7 @@ void ConcurrentMarking::RunMajor(JobDelegate* delegate,
             visitor.set_gray_edges(nullptr);
             local_marking_worklists.SetGrayMode(false);
           } else {
+            black_visits++;
             visited_size = visitor.Visit(map, object);
           }
           if (!reblack) {
@@ -519,6 +543,9 @@ void ConcurrentMarking::RunMajor(JobDelegate* delegate,
         }
       }
       if (objects_processed > 0) another_ephemeron_iteration = true;
+      g_vge_black_visits.fetch_add(black_visits, std::memory_order_relaxed);
+      g_vge_gray_visits.fetch_add(gray_visits, std::memory_order_relaxed);
+      g_vge_reblack_visits.fetch_add(reblack_visits, std::memory_order_relaxed);
       marked_bytes += current_marked_bytes;
       base::AsAtomicWord::Relaxed_Store<size_t>(&task_state->marked_bytes,
                                                 marked_bytes);
@@ -876,6 +903,18 @@ bool ConcurrentMarking::IsStopped() {
   if (!v8_flags.concurrent_marking && !v8_flags.parallel_marking) return true;
 
   return !job_handle_ || !job_handle_->IsValid();
+}
+
+
+void VgeTakeConcurrentVisits(size_t* black, size_t* gray, size_t* reblack) {
+  *black = g_vge_black_visits.exchange(0, std::memory_order_relaxed);
+  *gray = g_vge_gray_visits.exchange(0, std::memory_order_relaxed);
+  *reblack = g_vge_reblack_visits.exchange(0, std::memory_order_relaxed);
+}
+
+bool ConcurrentMarking::IsIdle() {
+  if (!v8_flags.concurrent_marking && !v8_flags.parallel_marking) return true;
+  return !job_handle_ || !job_handle_->IsValid() || !job_handle_->IsActive();
 }
 
 void ConcurrentMarking::Resume() {

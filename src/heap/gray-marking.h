@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 #include "src/base/platform/mutex.h"
 #include "src/heap/heap-layout.h"
@@ -27,6 +28,21 @@ class GrayBitmaps final {
  private:
   base::Mutex mutex_;
   std::unordered_map<MutablePage*, std::unique_ptr<MarkingBitmap>> bitmaps_;
+};
+
+class DeferredReblack final : public AllStatic {
+ public:
+  static void SetActive(bool active) {
+    active_.store(active, std::memory_order_relaxed);
+  }
+  static V8_INLINE bool IsActive() {
+    return active_.load(std::memory_order_relaxed);
+  }
+  static void Add(Address object);
+  static void Take(std::vector<Address>* seeds);
+
+ private:
+  static std::atomic<bool> active_;
 };
 
 struct GrayBits final : public AllStatic {

@@ -373,6 +373,14 @@ bool MarkingHelper::TryMarkAndPush(Heap* heap,
     return true;
   }
   if (V8_UNLIKELY(heap->gray_marking_active()) &&
+      V8_UNLIKELY(DeferredReblack::IsActive())) {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (GrayBits::IsGray(heap->isolate(), object)) {
+      DeferredReblack::Add(object.ptr());
+    }
+    return false;
+  }
+  if (V8_UNLIKELY(heap->gray_marking_active()) &&
       (std::atomic_thread_fence(std::memory_order_seq_cst), true) &&
       GrayBits::TryClear(heap->isolate(), object)) {
     if (V8_LIKELY(target_worklist == WorklistTarget::kRegular)) {

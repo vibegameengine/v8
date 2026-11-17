@@ -70,6 +70,9 @@ class V8_EXPORT_PRIVATE ConcurrentMarking {
   // Checks if all threads are stopped.
   bool IsStopped();
 
+  // Checks that no worker thread is running a marking task.
+  bool IsIdle();
+
   size_t TotalMarkedBytes();
 
   void CollectGrayRecords(

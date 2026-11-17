@@ -225,6 +225,11 @@ void IncrementalMarking::MarkRoots() {
         base::EnumSet<SkipRoot>{SkipRoot::kStack, SkipRoot::kMainThreadHandles,
                                 SkipRoot::kTracedHandles, SkipRoot::kWeak,
                                 SkipRoot::kReadOnlyBuiltins});
+#if V8_ENABLE_WEBASSEMBLY
+    Tagged<Object> suspender = isolate()->isolate_data()->active_suspender();
+    root_visitor.VisitRootPointer(Root::kStackRoots, nullptr,
+                                  FullObjectSlot(&suspender));
+#endif
   } else {
     DCHECK(IsMinorMarking());
     YoungGenerationRootMarkingVisitor root_visitor(
@@ -761,7 +766,10 @@ bool IncrementalMarking::ShouldFinalize() const {
              ->mark_compact_collector()
              ->local_marking_worklists()
              ->IsEmpty() &&
-         cpp_heap->ShouldFinalizeIncrementalMarking();
+         cpp_heap->ShouldFinalizeIncrementalMarking() &&
+         (!heap_->gray_marking_active() ||
+          (!heap_->concurrent_marking()->IsWorkLeft() &&
+           heap_->concurrent_marking()->IsIdle()));
 }
 
 void IncrementalMarking::FetchBytesMarkedConcurrently() {
@@ -857,6 +865,8 @@ void IncrementalMarking::Step(v8::base::TimeDelta max_duration,
   }
   std::tie(cpp_heap_duration, cpp_heap_marked_bytes) =
       CppHeapStep(max_duration, cpp_heap_marked_bytes_limit, step_origin);
+
+  heap_->main_thread_local_heap()->marking_barrier()->PublishIfNeeded();
 
   // Add an optional V8 step if we are not exceeding our limits.
   size_t v8_marked_bytes = 0;

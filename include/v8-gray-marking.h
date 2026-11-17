@@ -69,6 +69,7 @@ class GrayMarkingResult {
   virtual const GrayMarkingEphemeron* Ephemerons(size_t* count) const = 0;
   virtual const GrayMarkingWeakRef* WeakRefs(size_t* count) const = 0;
   virtual const GrayMarkingHandle* GrayHandles(size_t* count) const = 0;
+  virtual const uintptr_t* ReblackSeeds(size_t* count) const = 0;
 
  protected:
   ~GrayMarkingResult() = default;

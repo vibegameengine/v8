@@ -49,12 +49,27 @@ namespace internal {
 // Visiting strong and weak pointers =========================================
 // ===========================================================================
 
+extern std::atomic<int> g_vge_seed_budget;
+extern std::atomic<int> g_vge_seed_thread;
+
 template <typename ConcreteVisitor>
 bool MarkingVisitorBase<ConcreteVisitor>::MarkObject(
     Tagged<HeapObject> retainer, Tagged<HeapObject> object,
     MarkingHelper::WorklistTarget target_worklist) {
   DCHECK(heap_->Contains(object));
   SynchronizePageAccess(object);
+  if (V8_UNLIKELY(g_vge_seed_budget.load(std::memory_order_relaxed) > 0) &&
+      !local_marking_worklists_->IsGrayMode() &&
+      heap_->gray_marking_active() &&
+      GrayBits::IsGray(heap_->isolate(), object) &&
+      base::OS::GetCurrentThreadId() ==
+          g_vge_seed_thread.load(std::memory_order_relaxed) &&
+      g_vge_seed_budget.fetch_sub(1, std::memory_order_relaxed) > 0) {
+    fprintf(stderr, "VGESEED retainer %d/%d object %d/%d\n",
+            static_cast<int>(retainer->map()->instance_type()),
+            retainer->Size(),
+            static_cast<int>(object->map()->instance_type()), object->Size());
+  }
   concrete_visitor()->AddStrongReferenceForReferenceSummarizer(retainer,
                                                                object);
   return MarkingHelper::TryMarkAndPush(heap_, local_marking_worklists_,
@@ -802,7 +817,10 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitEphemeronHashTable(
     // MarkCompactCollector::ProcessEphemeron.
     DCHECK(!HeapLayout::InWritableSharedSpace(key));
     if (MarkingHelper::IsMarkedOrAlwaysLive(
-            heap_, concrete_visitor()->marking_state(), key)) {
+            heap_, concrete_visitor()->marking_state(), key) &&
+        (local_marking_worklists_->IsGrayMode() ||
+         !heap_->gray_marking_active() ||
+         !GrayBits::IsGray(heap_->isolate(), key))) {
       VisitPointer(table, value_slot);
     } else {
       Tagged<Object> value_obj = table->ValueAt(i);
