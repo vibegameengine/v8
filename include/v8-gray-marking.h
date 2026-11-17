@@ -41,6 +41,7 @@ struct GrayMarkingHandle {
 class GrayRootMarker {
  public:
   virtual void Mark(const Global<Value>& root) = 0;
+  virtual void Mark(const TracedReferenceBase& root) = 0;
 
  protected:
   ~GrayRootMarker() = default;
@@ -58,6 +59,7 @@ class GrayWrapperMarker {
 class GrayMarkingResult {
  public:
   virtual uintptr_t AddressOf(const Global<Value>& handle) const = 0;
+  virtual uintptr_t AddressOf(const TracedReferenceBase& reference) const = 0;
   virtual bool IsMarked(uintptr_t object) const = 0;
   virtual uintptr_t InnerGlobalOfProxy(uintptr_t object) const = 0;
   virtual void TakeRecords(
@@ -89,6 +91,8 @@ V8_EXPORT void SetGrayMarkingClient(Isolate* isolate, GrayMarkingClient* client)
 V8_EXPORT bool IsGlobalInYoungGeneration(const Global<Value>& handle);
 V8_EXPORT void MarkGlobalDuringMarking(Isolate* isolate,
                                        const Global<Value>& handle);
+V8_EXPORT void MarkTracedDuringMarking(Isolate* isolate,
+                                       const TracedReferenceBase& reference);
 V8_EXPORT void SetResetHandleRecording(Isolate* isolate, uint16_t class_id);
 V8_EXPORT void TakeResetHandles(Isolate* isolate,
                                 std::vector<uintptr_t>* globals);

@@ -2805,6 +2805,16 @@ class GrayRootMarkerImpl final : public v8::GrayRootMarker {
     collector_->MarkGrayRoot(Cast<HeapObject>(object));
   }
 
+  void Mark(const v8::TracedReferenceBase& root) override {
+    Address* location =
+        BasicTracedReferenceExtractor::GetObjectSlotForMarking(root);
+    if (!location) return;
+    Tagged<Object> object =
+        TracedHandles::Mark(location, TracedHandles::MarkMode::kAll);
+    if (!IsHeapObject(object)) return;
+    collector_->MarkGrayRoot(Cast<HeapObject>(object));
+  }
+
  private:
   MarkCompactCollector* collector_;
 };
@@ -2829,6 +2839,12 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
 
   uintptr_t AddressOf(const v8::Global<v8::Value>& handle) const override {
     return handle.IsEmpty() ? 0 : *GlobalSlot(handle);
+  }
+
+  uintptr_t AddressOf(const v8::TracedReferenceBase& reference) const override {
+    Address* location =
+        BasicTracedReferenceExtractor::GetObjectSlotForMarking(reference);
+    return location ? *location : 0;
   }
 
   bool IsMarked(uintptr_t object) const override {
@@ -6911,6 +6927,18 @@ void MarkGlobalDuringMarking(Isolate* isolate, const Global<Value>& handle) {
   if (!i_isolate->heap()->incremental_marking()->IsMajorMarking()) return;
   internal::WriteBarrier::MarkingFromTracedHandle(
       internal::Tagged<internal::Object>(*internal::GlobalSlot(handle)));
+}
+
+void MarkTracedDuringMarking(Isolate* isolate,
+                             const TracedReferenceBase& reference) {
+  internal::Address* location =
+      internal::BasicTracedReferenceExtractor::GetObjectSlotForMarking(
+          reference);
+  if (!location) return;
+  internal::Isolate* i_isolate = reinterpret_cast<internal::Isolate*>(isolate);
+  if (!i_isolate->heap()->incremental_marking()->IsMajorMarking()) return;
+  internal::WriteBarrier::MarkingFromTracedHandle(
+      internal::Tagged<internal::Object>(*location));
 }
 
 bool IsGlobalInYoungGeneration(const Global<Value>& handle) {
