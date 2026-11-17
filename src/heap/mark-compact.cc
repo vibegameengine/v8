@@ -3630,14 +3630,31 @@ void MarkCompactCollector::ClearNonLiveReferences() {
         heap_->external_string_table_.CleanUp();
       }).Enqueue(parallel_clearing_job);
 
-  auto clear_weak_global_handles =
-      MakeParallelItem("ClearWeakGlobalHandles", [this, isolate](
+  constexpr size_t kWeakHandleStride = 8;
+  std::array<std::vector<Address*>, kWeakHandleStride> dead_weak_handles;
+  std::array<ParallelItem*, kWeakHandleStride> identify_weak_items;
+  for (size_t i = 0; i < kWeakHandleStride; ++i) {
+    identify_weak_items[i] =
+        MakeParallelItem("IdentifyDeadWeakGlobalHandles",
+                         [isolate, i, &dead_weak_handles](
+                             ParallelItem*, JobDelegate* delegate) {
+                           isolate->global_handles()->IdentifyDeadWeakNodes(
+                               &IsUnmarkedHeapObject, i, kWeakHandleStride,
+                               &dead_weak_handles[i]);
+                         })
+            .Enqueue(parallel_clearing_job);
+  }
+
+  auto clear_weak_global_handles_builder =
+      MakeParallelItem("ClearWeakGlobalHandles", [this, isolate,
+                                                  &dead_weak_handles](
                                                      ParallelItem*,
                                                      JobDelegate* delegate) {
         TRACE_GC1(heap_->tracer(),
                   GCTracer::Scope::MC_CLEAR_WEAK_GLOBAL_HANDLES, delegate);
-        isolate->global_handles()->IterateWeakRootsForPhantomHandles(
-            &IsUnmarkedHeapObject);
+        for (const std::vector<Address*>& dead : dead_weak_handles) {
+          isolate->global_handles()->ResetIdentifiedWeakNodes(dead);
+        }
         isolate->traced_handles()->ResetDeadNodes(&IsUnmarkedHeapObject);
 
         if (isolate->is_shared_space_isolate()) {
@@ -3648,7 +3665,12 @@ void MarkCompactCollector::ClearNonLiveReferences() {
                 // No need to reset traced handles since they are always strong.
               });
         }
-      }).Enqueue(parallel_clearing_job);
+      });
+  for (ParallelItem* identify : identify_weak_items) {
+    clear_weak_global_handles_builder.DependsOn(identify);
+  }
+  auto clear_weak_global_handles =
+      clear_weak_global_handles_builder.Enqueue(parallel_clearing_job);
 
   auto process_old_code_candidates_item =
       MakeParallelItem("ProcessOldCodeCandidates",

@@ -89,6 +89,10 @@ class V8_EXPORT_PRIVATE GlobalHandles final {
   void IterateWeakRoots(RootVisitor* v);
   void IterateAllRoots(RootVisitor* v);
   void IterateAllRootsInBlocks(RootVisitor* v, size_t index, size_t stride);
+  void IdentifyDeadWeakNodes(WeakSlotCallbackWithHeap should_reset_handle,
+                             size_t index, size_t stride,
+                             std::vector<Address*>* dead);
+  void ResetIdentifiedWeakNodes(const std::vector<Address*>& dead);
   void SetResetRecordingClassId(uint16_t class_id) {
     reset_recording_class_id_ = class_id;
   }
@@ -160,6 +164,7 @@ class V8_EXPORT_PRIVATE GlobalHandles final {
   //
   // Returns false if a node is weak and alive which requires further
   // processing, and true in all other cases (e.g. also strong nodes).
+  void ResetDeadWeakNode(Node* node);
   bool ResetWeakNodeIfDead(Node* node,
                            WeakSlotCallbackWithHeap should_reset_node);
 

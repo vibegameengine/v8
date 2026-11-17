@@ -690,6 +690,47 @@ bool GlobalHandles::IsWeak(Address* location) {
   return Node::FromLocation(location)->IsWeak();
 }
 
+void GlobalHandles::IdentifyDeadWeakNodes(
+    WeakSlotCallbackWithHeap should_reset_handle, size_t index, size_t stride,
+    std::vector<Address*>* dead) {
+  Heap* heap = isolate()->heap();
+  size_t block_index = 0;
+  for (auto* block = regular_nodes_->first_used_block(); block;
+       block = block->next_used(), ++block_index) {
+    if (block_index % stride != index) continue;
+    for (size_t i = 0; i < kBlockSize; ++i) {
+      Node* node = block->at(i);
+      if (node->IsWeakRetainer() &&
+          should_reset_handle(heap, node->location())) {
+        dead->push_back(reinterpret_cast<Address*>(node->location().address()));
+      }
+    }
+  }
+}
+
+void GlobalHandles::ResetIdentifiedWeakNodes(const std::vector<Address*>& dead) {
+  for (Address* location : dead) {
+    ResetDeadWeakNode(Node::FromLocation(location));
+  }
+}
+
+V8_INLINE void GlobalHandles::ResetDeadWeakNode(Node* node) {
+  switch (node->weakness_type()) {
+    case WeaknessType::kNoCallback:
+      if (reset_recording_class_id_ &&
+          node->wrapper_class_id() == reset_recording_class_id_) {
+        reset_handles_.push_back(reinterpret_cast<Address*>(node->parameter()));
+      }
+      node->ResetPhantomHandle();
+      break;
+    case WeaknessType::kCallback:
+      [[fallthrough]];
+    case WeaknessType::kCallbackWithTwoEmbedderFields:
+      node->CollectPhantomCallbackData(&pending_phantom_callbacks_);
+      break;
+  }
+}
+
 V8_INLINE bool GlobalHandles::ResetWeakNodeIfDead(
     Node* node, WeakSlotCallbackWithHeap should_reset_handle) {
   DCHECK(node->IsWeakRetainer());
