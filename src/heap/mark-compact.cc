@@ -2690,60 +2690,19 @@ class GrayRootMarkerImpl final : public v8::GrayRootMarker {
   RootVisitor* root_visitor_;
 };
 
-class GrayObjectIndex final {
- public:
-  explicit GrayObjectIndex(size_t expected) {
-    size_t capacity = 16;
-    while (capacity < expected * 2) capacity <<= 1;
-    slots_.assign(capacity, Slot{0, v8::kNotGrayIndex});
-    mask_ = capacity - 1;
-  }
-
-  bool Insert(Address key, uint32_t value) {
-    for (size_t i = Hash(key);; i = (i + 1) & mask_) {
-      Slot& slot = slots_[i];
-      if (slot.key == key) return false;
-      if (slot.key == 0) {
-        slot = Slot{key, value};
-        return true;
-      }
-    }
-  }
-
-  uint32_t Find(Address key) const {
-    for (size_t i = Hash(key);; i = (i + 1) & mask_) {
-      const Slot& slot = slots_[i];
-      if (slot.key == key) return slot.value;
-      if (slot.key == 0) return v8::kNotGrayIndex;
-    }
-  }
-
- private:
-  struct Slot {
-    Address key;
-    uint32_t value;
-  };
-
-  size_t Hash(Address key) const {
-    return static_cast<size_t>((key >> 3) * 0x9E3779B97F4A7C15ull >> 20) & mask_;
-  }
-
-  std::vector<Slot> slots_;
-  size_t mask_ = 0;
-};
-
 class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
  public:
   GrayMarkingResultImpl(MarkingState* marking_state,
                         const std::vector<Address>& gray_objects,
-                        const GrayObjectIndex& gray_index,
-                        const std::vector<v8::GrayMarkingEdge>& edges,
+                        const v8::GrayMarkingEdge* edges, size_t edge_count,
+                        const std::vector<Address>& tables,
                         const std::vector<v8::GrayMarkingEphemeron>& ephemerons,
                         const std::vector<v8::GrayMarkingWeakRef>& weak_refs)
       : marking_state_(marking_state),
         gray_objects_(gray_objects),
-        gray_index_(gray_index),
         edges_(edges),
+        edge_count_(edge_count),
+        tables_(tables),
         ephemerons_(ephemerons),
         weak_refs_(weak_refs) {}
 
@@ -2755,14 +2714,6 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
     Tagged<Object> value(object);
     return IsHeapObject(value) &&
            marking_state_->IsMarked(Cast<HeapObject>(value));
-  }
-
-  bool IsGray(uintptr_t object) const override {
-    return gray_index_.Find(object) != v8::kNotGrayIndex;
-  }
-
-  uint32_t GrayIndexOf(uintptr_t object) const override {
-    return gray_index_.Find(object);
   }
 
   uintptr_t InnerGlobalOfProxy(uintptr_t object) const override {
@@ -2777,8 +2728,13 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
   }
 
   const v8::GrayMarkingEdge* Edges(size_t* count) const override {
-    *count = edges_.size();
-    return edges_.data();
+    *count = edge_count_;
+    return edges_;
+  }
+
+  const uintptr_t* EphemeronTables(size_t* count) const override {
+    *count = tables_.size();
+    return reinterpret_cast<const uintptr_t*>(tables_.data());
   }
 
   const v8::GrayMarkingEphemeron* Ephemerons(size_t* count) const override {
@@ -2794,8 +2750,9 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
  private:
   MarkingState* marking_state_;
   const std::vector<Address>& gray_objects_;
-  const GrayObjectIndex& gray_index_;
-  const std::vector<v8::GrayMarkingEdge>& edges_;
+  const v8::GrayMarkingEdge* edges_;
+  size_t edge_count_;
+  const std::vector<Address>& tables_;
   const std::vector<v8::GrayMarkingEphemeron>& ephemerons_;
   const std::vector<v8::GrayMarkingWeakRef>& weak_refs_;
 };
@@ -2838,39 +2795,13 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
   marking_visitor_->set_gray_edges(nullptr);
   recording_gray_objects_ = false;
   const auto t_closure = v8::base::TimeTicks::Now();
-  const size_t recorded_objects = gray_objects_.size();
-  const size_t recorded_edges = gray_edges_.size();
 
-  GrayObjectIndex gray_index(gray_objects_.size());
-  size_t unique_objects = 0;
-  for (Address object : gray_objects_) {
-    if (gray_index.Insert(object, static_cast<uint32_t>(unique_objects))) {
-      gray_objects_[unique_objects++] = object;
-    }
-  }
-  gray_objects_.resize(unique_objects);
-  auto is_gray = [&gray_index](Address object) {
-    return gray_index.Find(object) != v8::kNotGrayIndex;
-  };
-
-  const auto t_index = v8::base::TimeTicks::Now();
-  std::vector<v8::GrayMarkingEdge> edges;
-  std::unordered_map<Address, Address> table_owner;
-  for (const auto& [from, to] : gray_edges_) {
-    if (!is_gray(from) || !is_gray(to)) continue;
-    Tagged<HeapObject> host = Cast<HeapObject>(Tagged<Object>(from));
-    if (IsEphemeronHashTable(host)) continue;
-    if (IsJSWeakCollection(host) && IsEphemeronHashTable(Tagged<Object>(to))) {
-      table_owner[to] = from;
-    }
-    edges.push_back({from, to});
-  }
-
-  const auto t_edges = v8::base::TimeTicks::Now();
+  std::vector<Address> tables;
   std::vector<v8::GrayMarkingEphemeron> ephemerons;
   local_weak_objects()->ephemeron_hash_tables_local.Publish();
   weak_objects_.ephemeron_hash_tables.Iterate(
       [&](Tagged<EphemeronHashTable> table) {
+        tables.push_back(table.ptr());
         for (InternalIndex i : table->IterateEntries()) {
           Tagged<Object> key_object = table->KeyAt(i);
           Tagged<Object> value_object = table->ValueAt(i);
@@ -2882,44 +2813,44 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
                                                    key)) {
             continue;
           }
-          if (!is_gray(value_object.ptr())) continue;
-          auto owner = table_owner.find(table.ptr());
-          ephemerons.push_back(
-              {owner == table_owner.end() ? Address(0) : owner->second,
-               table.ptr(), key.ptr(), value_object.ptr()});
+          ephemerons.push_back({table.ptr(), key.ptr(), value_object.ptr()});
         }
       });
 
   std::vector<v8::GrayMarkingWeakRef> weak_refs;
   auto add_weak_ref = [&](Tagged<JSWeakRef> weak_ref) {
     Tagged<Object> target = weak_ref->target();
-    if (IsHeapObject(target) && is_gray(target.ptr())) {
+    if (IsHeapObject(target)) {
       weak_refs.push_back({weak_ref.ptr(), target.ptr()});
     }
   };
   local_weak_objects()->js_weak_refs_local.Publish();
-  weak_objects_.js_weak_refs.Iterate([&](Tagged<JSWeakRef> weak_ref) {
-    if (!is_gray(weak_ref.ptr())) add_weak_ref(weak_ref);
-  });
+  weak_objects_.js_weak_refs.Iterate(
+      [&](Tagged<JSWeakRef> weak_ref) { add_weak_ref(weak_ref); });
   for (Address address : gray_objects_) {
     Tagged<Object> object(address);
     if (IsJSWeakRef(object)) add_weak_ref(Cast<JSWeakRef>(object));
   }
 
+  static_assert(sizeof(v8::GrayMarkingEdge) == sizeof(gray_edges_[0]));
+  static_assert(offsetof(v8::GrayMarkingEdge, to) == sizeof(Address));
+  const v8::GrayMarkingEdge* edges =
+      reinterpret_cast<const v8::GrayMarkingEdge*>(gray_edges_.data());
+
   if (gray_log) {
     const auto t_end = v8::base::TimeTicks::Now();
     fprintf(stderr,
-            "VGEGRAYV8 closure %.3f index %.3f edges %.3f weak %.3f "
-            "recorded_objects %zu unique %zu recorded_edges %zu kept_edges %zu\n",
+            "VGEGRAYV8 closure %.3f weak %.3f objects %zu edges %zu "
+            "tables %zu ephemerons %zu weak_refs %zu\n",
             (t_closure - t_start).InMillisecondsF(),
-            (t_index - t_closure).InMillisecondsF(),
-            (t_edges - t_index).InMillisecondsF(),
-            (t_end - t_edges).InMillisecondsF(), recorded_objects,
-            unique_objects, recorded_edges, edges.size());
+            (t_end - t_closure).InMillisecondsF(), gray_objects_.size(),
+            gray_edges_.size(), tables.size(), ephemerons.size(),
+            weak_refs.size());
     fflush(stderr);
   }
-  GrayMarkingResultImpl result(marking_state_, gray_objects_, gray_index, edges,
-                               ephemerons, weak_refs);
+  GrayMarkingResultImpl result(marking_state_, gray_objects_, edges,
+                               gray_edges_.size(), tables, ephemerons,
+                               weak_refs);
   client->GrayMarkingFinished(result);
 
   std::vector<Address>().swap(gray_objects_);

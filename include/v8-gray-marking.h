@@ -13,15 +13,12 @@ namespace v8 {
 class Isolate;
 class Value;
 
-constexpr uint32_t kNotGrayIndex = 0xFFFFFFFFu;
-
 struct GrayMarkingEdge {
   uintptr_t from;
   uintptr_t to;
 };
 
 struct GrayMarkingEphemeron {
-  uintptr_t owner;
   uintptr_t table;
   uintptr_t key;
   uintptr_t value;
@@ -44,11 +41,10 @@ class GrayMarkingResult {
  public:
   virtual uintptr_t AddressOf(const Global<Value>& handle) const = 0;
   virtual bool IsMarked(uintptr_t object) const = 0;
-  virtual bool IsGray(uintptr_t object) const = 0;
-  virtual uint32_t GrayIndexOf(uintptr_t object) const = 0;
   virtual uintptr_t InnerGlobalOfProxy(uintptr_t object) const = 0;
   virtual const uintptr_t* GrayObjects(size_t* count) const = 0;
   virtual const GrayMarkingEdge* Edges(size_t* count) const = 0;
+  virtual const uintptr_t* EphemeronTables(size_t* count) const = 0;
   virtual const GrayMarkingEphemeron* Ephemerons(size_t* count) const = 0;
   virtual const GrayMarkingWeakRef* WeakRefs(size_t* count) const = 0;
 
