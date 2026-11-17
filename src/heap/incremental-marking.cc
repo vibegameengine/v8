@@ -877,6 +877,10 @@ void IncrementalMarking::Step(v8::base::TimeDelta max_duration,
                                                v8_marked_bytes);
   }
 
+  if (!heap_->gray_marking_active() && ShouldFinalize()) {
+    major_collector_->StartGrayMarking();
+  }
+
   if (V8_LIKELY(v8_flags.concurrent_marking)) {
     local_marking_worklists()->ShareWork();
     heap_->concurrent_marking()->RescheduleJobIfNeeded(

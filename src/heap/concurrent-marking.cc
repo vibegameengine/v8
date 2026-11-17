@@ -417,10 +417,6 @@ void ConcurrentMarking::RunMajor(JobDelegate* delegate,
   double time_ms;
   size_t marked_bytes = 0;
   Isolate* isolate = heap_->isolate();
-  const bool record_gray = gray_recording_.load(std::memory_order_relaxed);
-  if (record_gray) {
-    visitor.set_gray_edges(&task_state->gray_edges);
-  }
   if (v8_flags.trace_concurrent_marking) {
     isolate->PrintWithTimestamp("Starting major concurrent marking task %d\n",
                                 task_id);
@@ -450,7 +446,14 @@ void ConcurrentMarking::RunMajor(JobDelegate* delegate,
       while (current_marked_bytes < kBytesUntilInterruptCheck &&
              objects_processed < kObjectsUntilInterruptCheck) {
         Tagged<HeapObject> object;
-        if (!local_marking_worklists.Pop(&object)) {
+        bool gray = false;
+        bool reblack = false;
+        if (local_marking_worklists.Pop(&object)) {
+        } else if (local_marking_worklists.PopReblack(&object)) {
+          reblack = true;
+        } else if (local_marking_worklists.PopGray(&object)) {
+          gray = true;
+        } else {
           done = true;
           break;
         }
@@ -479,14 +482,25 @@ void ConcurrentMarking::RunMajor(JobDelegate* delegate,
               local_marking_worklists.SwitchToContext(context);
             }
           }
-          if (V8_UNLIKELY(record_gray)) {
+          size_t visited_size;
+          if (V8_UNLIKELY(reblack)) {
+            visited_size = visitor.VisitReblack(map, object);
+          } else if (V8_UNLIKELY(gray)) {
             task_state->gray_objects.push_back(object.ptr());
+            local_marking_worklists.SetGrayMode(true);
+            visitor.set_gray_edges(&task_state->gray_edges);
+            visited_size = visitor.Visit(map, object);
+            visitor.set_gray_edges(nullptr);
+            local_marking_worklists.SetGrayMode(false);
+          } else {
+            visited_size = visitor.Visit(map, object);
           }
-          const auto visited_size = visitor.Visit(map, object);
-          visitor.IncrementLiveBytesCached(
-              SbxCast<MutablePage>(
-                  BasePage::FromHeapObject(heap_->isolate(), object)),
-              ALIGN_TO_ALLOCATION_ALIGNMENT(visited_size));
+          if (!reblack) {
+            visitor.IncrementLiveBytesCached(
+                SbxCast<MutablePage>(
+                    BasePage::FromHeapObject(heap_->isolate(), object)),
+                ALIGN_TO_ALLOCATION_ALIGNMENT(visited_size));
+          }
           if (is_per_context_mode) {
             native_context_stats.IncrementSize(
                 local_marking_worklists.Context(), map, object, visited_size);
@@ -637,7 +651,9 @@ void ConcurrentMarking::RunMinor(JobDelegate* delegate) {
 }
 
 size_t ConcurrentMarking::GetMajorMaxConcurrency(size_t worker_count) {
-  size_t marking_items = marking_worklists_->default_worklist()->Size();
+  size_t marking_items = marking_worklists_->default_worklist()->Size() +
+                         marking_worklists_->gray()->Size() +
+                         marking_worklists_->reblack()->Size();
   for (auto& worklist : marking_worklists_->context_worklists()) {
     marking_items += worklist.worklist->Size();
   }

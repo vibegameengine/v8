@@ -6,6 +6,8 @@
 
 #include "v8-local-handle.h"
 #include "v8-persistent-handle.h"
+#include "v8-sandbox.h"
+#include "v8-traced-handle.h"
 #include "v8config.h"
 
 namespace v8 {
@@ -37,6 +39,14 @@ class GrayRootMarker {
   ~GrayRootMarker() = default;
 };
 
+class GrayWrapperMarker {
+ public:
+  virtual void Mark(const TracedReferenceBase& reference) = 0;
+
+ protected:
+  ~GrayWrapperMarker() = default;
+};
+
 class GrayMarkingResult {
  public:
   virtual uintptr_t AddressOf(const Global<Value>& handle) const = 0;
@@ -57,6 +67,11 @@ class GrayMarkingClient {
   virtual ~GrayMarkingClient() = default;
   virtual void MarkGrayRoots(GrayRootMarker& marker) = 0;
   virtual void GrayMarkingFinished(const GrayMarkingResult& result) = 0;
+  virtual bool TracesWrappers() const { return false; }
+  virtual CppHeapPointerTag WrapperTag() const {
+    return CppHeapPointerTag::kFirstEmbedderWrappableTag;
+  }
+  virtual void TraceWrapper(void* wrappable, GrayWrapperMarker& marker) {}
 };
 
 V8_EXPORT void SetGrayMarkingClient(Isolate* isolate, GrayMarkingClient* client);

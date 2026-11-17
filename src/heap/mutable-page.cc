@@ -12,6 +12,7 @@
 #include "src/common/code-memory-access-inl.h"
 #include "src/common/globals.h"
 #include "src/heap/base-page.h"
+#include "src/heap/gray-marking.h"
 #include "src/heap/incremental-marking.h"
 #include "src/heap/marking-state-inl.h"
 #include "src/heap/memory-allocator.h"
@@ -184,6 +185,10 @@ void MutablePage::ReleaseAllocatedMemoryNeededForWritableChunk() {
   DCHECK(SweepingDone());
 
   active_system_pages_.reset();
+
+  if (gray_bitmap()) {
+    heap()->gray_bitmaps()->Forget(this);
+  }
 
   possibly_empty_buckets_.Release();
   ReleaseSlotSet(OLD_TO_NEW);

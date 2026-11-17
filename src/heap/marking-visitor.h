@@ -85,6 +85,7 @@ class MarkingVisitorBase : public ConcurrentHeapVisitor<ConcreteVisitor> {
   V8_INLINE size_t VisitEphemeronHashTable(Tagged<Map> map,
                                            Tagged<EphemeronHashTable> object,
                                            MaybeObjectSize);
+  V8_INLINE size_t VisitReblack(Tagged<Map> map, Tagged<HeapObject> object);
   V8_INLINE size_t VisitFixedArray(Tagged<Map> map, Tagged<FixedArray> object,
                                    MaybeObjectSize);
   V8_INLINE size_t VisitJSFunction(Tagged<Map> map, Tagged<JSFunction> object,

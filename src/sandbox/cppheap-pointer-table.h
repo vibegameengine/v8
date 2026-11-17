@@ -181,6 +181,11 @@ class V8_EXPORT_PRIVATE CppHeapPointerTable
   inline Address Get(CppHeapPointerHandle handle,
                      CppHeapPointerTagRange tag_range) const;
 
+  inline bool HasPointerWithTag(CppHeapPointerHandle handle,
+                                CppHeapPointerTagRange tag_range) const {
+    return at(HandleToIndex(handle)).HasPointer(tag_range);
+  }
+
   // Sets the entry referenced by the given handle.
   //
   // This method is atomic and can be called from background threads.

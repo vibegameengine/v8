@@ -134,6 +134,14 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
     return Word32NotEqual(Load<Uint8T>(is_marking_addr), Int32Constant(0));
   }
 
+  TNode<BoolT> IsGrayMarking() {
+    TNode<ExternalReference> is_marking_addr = ExternalConstant(
+        ExternalReference::heap_is_marking_flag_address(this->isolate()));
+    return Word32NotEqual(
+        Word32And(Load<Uint8T>(is_marking_addr), Int32Constant(2)),
+        Int32Constant(0));
+  }
+
   TNode<BoolT> IsMinorMarking() {
     TNode<ExternalReference> is_minor_marking_addr = ExternalConstant(
         ExternalReference::heap_is_minor_marking_flag_address(this->isolate()));
@@ -473,6 +481,7 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
 
     // 1) IsUnmarked(value) || ....
     GotoIf(IsUnmarked(value), true_label);
+    GotoIf(IsGrayMarking(), true_label);
 
     // 2) OnEvacuationCandidate(value) &&
     //    !SkipEvacuationCandidateRecording(value)

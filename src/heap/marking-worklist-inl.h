@@ -18,7 +18,23 @@ namespace v8 {
 namespace internal {
 
 void MarkingWorklists::Local::Push(Tagged<HeapObject> object) {
+  if (V8_UNLIKELY(gray_mode_)) {
+    gray_.Push(object);
+    return;
+  }
   active_->Push(object);
+}
+
+void MarkingWorklists::Local::PushReblack(Tagged<HeapObject> object) {
+  reblack_.Push(object);
+}
+
+bool MarkingWorklists::Local::PopReblack(Tagged<HeapObject>* object) {
+  return reblack_.Pop(object);
+}
+
+bool MarkingWorklists::Local::PopGray(Tagged<HeapObject>* object) {
+  return gray_.Pop(object);
 }
 
 bool MarkingWorklists::Local::Pop(Tagged<HeapObject>* object) {

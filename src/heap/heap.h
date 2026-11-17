@@ -100,6 +100,7 @@ class ConcurrentMarking;
 class CppHeap;
 class EphemeronRememberedSet;
 class GCTracer;
+class GrayBitmaps;
 class IncrementalMarking;
 class IsolateSafepoint;
 class HeapLimits;
@@ -864,6 +865,12 @@ class Heap final {
 
   // Check if we run on isolate's main thread.
   inline bool IsMainThread() const;
+
+  GrayBitmaps* gray_bitmaps() { return gray_bitmaps_.get(); }
+  bool gray_marking_active() const {
+    return gray_marking_active_.load(std::memory_order_relaxed);
+  }
+  void SetGrayMarkingActive(bool active);
 
   MarkCompactCollector* mark_compact_collector() {
     return mark_compact_collector_.get();
@@ -2287,6 +2294,8 @@ class Heap final {
   std::unique_ptr<GCTracer> tracer_;
   std::unique_ptr<Sweeper> sweeper_;
   std::unique_ptr<MarkCompactCollector> mark_compact_collector_;
+  std::unique_ptr<GrayBitmaps> gray_bitmaps_;
+  std::atomic<bool> gray_marking_active_{false};
   std::unique_ptr<MinorMarkSweepCollector> minor_mark_sweep_collector_;
   std::unique_ptr<ScavengerCollector> scavenger_collector_;
   std::unique_ptr<ArrayBufferSweeper> array_buffer_sweeper_;

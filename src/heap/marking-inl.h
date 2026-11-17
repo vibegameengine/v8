@@ -8,6 +8,7 @@
 #include "src/heap/marking.h"
 // Include the non-inl header before the rest of the headers.
 
+#include "src/heap/gray-marking.h"
 #include "src/heap/heap-layout-inl.h"
 #include "src/heap/mutable-page-inl.h"
 #include "src/heap/spaces.h"
@@ -350,9 +351,30 @@ bool MarkingHelper::TryMarkAndPush(Heap* heap,
                                    WorklistTarget target_worklist,
                                    Tagged<HeapObject> object) {
   DCHECK(heap->Contains(object));
+  if (V8_UNLIKELY(marking_worklist->IsGrayMode())) {
+    if (marking_state->IsMarked(object)) return false;
+    if (!GrayBits::TrySet(heap->isolate(), heap->gray_bitmaps(), object)) {
+      return false;
+    }
+    if (marking_state->TryMark(object)) {
+      if (V8_LIKELY(target_worklist == WorklistTarget::kRegular)) {
+        marking_worklist->Push(object);
+      }
+      return true;
+    }
+    GrayBits::TryClear(heap->isolate(), object);
+    return false;
+  }
   if (marking_state->TryMark(object)) {
     if (V8_LIKELY(target_worklist == WorklistTarget::kRegular)) {
       marking_worklist->Push(object);
+    }
+    return true;
+  }
+  if (V8_UNLIKELY(heap->gray_marking_active()) &&
+      GrayBits::TryClear(heap->isolate(), object)) {
+    if (V8_LIKELY(target_worklist == WorklistTarget::kRegular)) {
+      marking_worklist->PushReblack(object);
     }
     return true;
   }

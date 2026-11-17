@@ -65,6 +65,7 @@
 #include "src/heap/gc-callbacks.h"
 #include "src/heap/gc-tracer-inl.h"
 #include "src/heap/gc-tracer.h"
+#include "src/heap/gray-marking.h"
 #include "src/heap/heap-allocator.h"
 #include "src/heap/heap-controller.h"
 #include "src/heap/heap-layout-inl.h"
@@ -5830,6 +5831,7 @@ void Heap::SetUp(LocalHeap* main_thread_local_heap) {
   sweeper_.reset(new Sweeper(this));
 
   mark_compact_collector_.reset(new MarkCompactCollector(this));
+  gray_bitmaps_ = std::make_unique<GrayBitmaps>();
 
   scavenger_collector_.reset(new ScavengerCollector(this));
   minor_mark_sweep_collector_.reset(new MinorMarkSweepCollector(this));
@@ -7452,7 +7454,15 @@ bool Heap::IsStressingScavenge() {
 }
 
 void Heap::SetIsMarkingFlag(bool value) {
-  isolate()->isolate_data()->is_marking_flag_ = value;
+  isolate()->isolate_data()->is_marking_flag_ =
+      value ? (gray_marking_active() ? 3 : 1) : 0;
+}
+
+void Heap::SetGrayMarkingActive(bool active) {
+  gray_marking_active_.store(active, std::memory_order_relaxed);
+  uint8_t& flag = isolate()->isolate_data()->is_marking_flag_;
+  if (flag) flag = active ? 3 : 1;
+  if (!active) gray_bitmaps_->ReleaseAll();
 }
 
 uint8_t* Heap::IsMarkingFlagAddress() {

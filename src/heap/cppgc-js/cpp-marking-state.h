@@ -7,6 +7,7 @@
 
 #include <memory>
 
+#include "src/heap/cppgc-internal/heap-page.h"
 #include "src/heap/cppgc-internal/marking-state.h"
 #include "src/heap/cppgc-internal/marking-worklists.h"
 #include "src/heap/cppgc-js/cpp-heap.h"
@@ -37,6 +38,19 @@ class CppMarkingState final {
   V8_INLINE void MarkAndPush(void* instance) {
     marking_state_.MarkAndPush(
         cppgc::internal::HeapObjectHeader::FromObject(instance));
+  }
+
+  V8_INLINE void MarkWithoutTracing(void* instance) {
+    cppgc::internal::HeapObjectHeader& header =
+        cppgc::internal::HeapObjectHeader::FromObject(instance);
+    if (header.TryMarkAtomic()) {
+      cppgc::internal::BasePage::FromPayload(&header)->IncrementMarkedBytes(
+          header.IsLargeObject<cppgc::internal::AccessMode::kAtomic>()
+              ? cppgc::internal::LargePage::From(
+                    cppgc::internal::BasePage::FromPayload(&header))
+                    ->PayloadSize()
+              : header.AllocatedSize<cppgc::internal::AccessMode::kAtomic>());
+    }
   }
 
   bool IsLocalEmpty() const {

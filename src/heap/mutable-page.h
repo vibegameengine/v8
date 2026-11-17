@@ -233,6 +233,14 @@ class MutablePage : public BasePage {
     return &marking_bitmap_;
   }
 
+  MarkingBitmap* gray_bitmap() const {
+    return gray_bitmap_.load(std::memory_order_acquire);
+  }
+
+  void set_gray_bitmap(MarkingBitmap* bitmap) {
+    gray_bitmap_.store(bitmap, std::memory_order_release);
+  }
+
   size_t live_bytes() const {
     return live_byte_count_.load(std::memory_order_relaxed);
   }
@@ -338,6 +346,8 @@ class MutablePage : public BasePage {
 
   base::Mutex mutex_;
   base::Mutex object_mutex_;
+
+  std::atomic<MarkingBitmap*> gray_bitmap_{nullptr};
 
  private:
   V8_INLINE void RawSetTrustedAndUntrustedFlags(

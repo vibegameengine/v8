@@ -26,6 +26,8 @@ void MarkingWorklists::Clear() {
   default_.Clear();
   on_hold_.Clear();
   other_.Clear();
+  gray_.Clear();
+  reblack_.Clear();
   for (auto& cw : context_worklists_) {
     cw.worklist->Clear();
   }
@@ -48,7 +50,7 @@ void MarkingWorklists::Print() {
 }
 
 bool MarkingWorklists::IsEmpty() const {
-  if (!default_.IsEmpty()) {
+  if (!default_.IsEmpty() || !gray_.IsEmpty() || !reblack_.IsEmpty()) {
     return false;
   }
   if (V8_LIKELY(!IsPerContextMode())) {
@@ -123,6 +125,8 @@ MarkingWorklists::Local::Local(
       default_(*global->default_worklist()),
       on_hold_(*global->on_hold()),
       other_(*global->other()),
+      gray_(*global->gray()),
+      reblack_(*global->reblack()),
       active_context_(kSharedContext),
       is_per_context_mode_(global->IsPerContextMode()),
       worklist_by_context_(global->worklist_by_context_),
@@ -144,6 +148,8 @@ void MarkingWorklists::Local::Publish() {
   default_.Publish();
   on_hold_.Publish();
   other_.Publish();
+  gray_.Publish();
+  reblack_.Publish();
   if (is_per_context_mode_) {
     for (const auto& entry : worklist_by_context_) {
       context_worklists_[entry.second].Publish();
@@ -156,7 +162,9 @@ bool MarkingWorklists::Local::IsEmpty() {
   // This function checks the on_hold_ worklist, so it works only for the main
   // thread.
   if (!active_->IsLocalEmpty() || !on_hold_.IsLocalEmpty() ||
-      !active_->IsGlobalEmpty() || !on_hold_.IsGlobalEmpty()) {
+      !active_->IsGlobalEmpty() || !on_hold_.IsGlobalEmpty() ||
+      !gray_.IsLocalEmpty() || !gray_.IsGlobalEmpty() ||
+      !reblack_.IsLocalEmpty() || !reblack_.IsGlobalEmpty()) {
     return false;
   }
   if (!is_per_context_mode_) {
@@ -185,6 +193,12 @@ void MarkingWorklists::Local::ShareWork() {
   if (!default_.IsLocalEmpty() && default_.IsGlobalEmpty()) {
     default_.Publish();
   }
+  if (!gray_.IsLocalEmpty() && gray_.IsGlobalEmpty()) {
+    gray_.Publish();
+  }
+  if (!reblack_.IsLocalEmpty() && reblack_.IsGlobalEmpty()) {
+    reblack_.Publish();
+  }
   if (V8_LIKELY(!is_per_context_mode_)) {
     DCHECK_EQ(active_, &default_);
     DCHECK(other_.IsLocalEmpty());
@@ -205,6 +219,8 @@ void MarkingWorklists::Local::PublishWork() {
   DCHECK(!is_per_context_mode_);
   DCHECK_EQ(active_, &default_);
   default_.Publish();
+  gray_.Publish();
+  reblack_.Publish();
 }
 
 void MarkingWorklists::Local::MergeOnHold() { default_.Merge(on_hold_); }

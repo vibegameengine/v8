@@ -278,6 +278,16 @@ class MarkCompactCollector final {
   void RetainMaps();
 
   void MarkGrayRootsAfterBlackFixpoint(RootVisitor* root_visitor);
+  void MarkGrayRoots(v8::GrayMarkingClient* client);
+  bool BlackenGrayEphemeronValues();
+  void DrainGrayClosure();
+  void ResetGrayMarking();
+
+ public:
+  bool StartGrayMarking();
+  void MarkGrayRoot(Tagged<HeapObject> object);
+
+ private:
 
   // Clear non-live references in weak cells, transition and descriptor arrays,
   // and deoptimize dependent code of non-live maps.
@@ -408,7 +418,6 @@ class MarkCompactCollector final {
   bool have_code_to_deoptimize_ = false;
   bool parallel_marking_ = false;
   bool linear_ephemeron_marking_ = false;
-  bool recording_gray_objects_ = false;
   std::vector<Address> gray_objects_;
   std::vector<std::pair<Address, Address>> gray_edges_;
 

@@ -8,7 +8,11 @@
 #include "src/heap/marking-visitor.h"
 // Include the non-inl header before the rest of the headers.
 
+#include "include/v8-gray-marking.h"
 #include "src/common/globals.h"
+#include "src/handles/traced-handles.h"
+#include "src/heap/cppgc-internal/heap-object-header.h"
+#include "src/heap/cppgc-js/unified-heap-marking-state-inl.h"
 #include "src/heap/ephemeron-remembered-set.h"
 #include "src/heap/heap-layout-inl.h"
 #include "src/heap/heap-visitor-inl.h"
@@ -290,6 +294,34 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitExternalPointer(
   }
 }
 
+template <typename MarkingStateT>
+class WrapperMarker final : public v8::GrayWrapperMarker {
+ public:
+  WrapperMarker(Heap* heap, MarkingWorklists::Local* worklists,
+                MarkingStateT* marking_state)
+      : heap_(heap), worklists_(worklists), marking_state_(marking_state) {}
+
+  void Mark(const TracedReferenceBase& reference) override {
+    Address* location =
+        BasicTracedReferenceExtractor::GetObjectSlotForMarking(reference);
+    if (!location) return;
+    Tagged<Object> object =
+        TracedHandles::Mark(location, TracedHandles::MarkMode::kAll);
+    if (!IsHeapObject(object)) return;
+    Tagged<HeapObject> heap_object = Cast<HeapObject>(object);
+    const auto target_worklist =
+        MarkingHelper::ShouldMarkObject(heap_, heap_object);
+    if (!target_worklist) return;
+    MarkingHelper::TryMarkAndPush(heap_, worklists_, marking_state_,
+                                  target_worklist.value(), heap_object);
+  }
+
+ private:
+  Heap* heap_;
+  MarkingWorklists::Local* worklists_;
+  MarkingStateT* marking_state_;
+};
+
 template <typename ConcreteVisitor>
 void MarkingVisitorBase<ConcreteVisitor>::VisitCppHeapPointer(
     Tagged<HeapObject> host, CppHeapPointerSlot slot) {
@@ -304,10 +336,27 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitCppHeapPointer(
   CppHeapPointerTable::Space* space = heap_->cpp_heap_pointer_space();
   table->Mark(space, handle, slot.address());
   Address cpp_heap_pointer = table->Get(handle, kAnyCppHeapPointer);
+  v8::GrayMarkingClient* client = heap_->gray_marking_client();
+  const bool traced_by_client =
+      client && client->TracesWrappers() &&
+      table->HasPointerWithTag(
+          handle, CppHeapPointerTagRange(client->WrapperTag(),
+                                         client->WrapperTag()));
 #else   // !V8_COMPRESS_POINTERS
   Address cpp_heap_pointer = slot.load();
+  v8::GrayMarkingClient* client = nullptr;
+  const bool traced_by_client = false;
 #endif  // !V8_COMPRESS_POINTERS
   if (cpp_heap_pointer) {
+    if (traced_by_client) {
+      void* wrappable = reinterpret_cast<void*>(cpp_heap_pointer);
+      local_marking_worklists_->cpp_marking_state()->MarkWithoutTracing(
+          wrappable);
+      WrapperMarker marker(heap_, local_marking_worklists_,
+                           concrete_visitor()->marking_state());
+      client->TraceWrapper(wrappable, marker);
+      return;
+    }
     local_marking_worklists_->cpp_marking_state()->MarkAndPush(
         reinterpret_cast<void*>(cpp_heap_pointer));
   }
@@ -677,6 +726,28 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitFixedArrayWithProgressTracker(
   }
 
   return end - start;
+}
+
+template <typename ConcreteVisitor>
+size_t MarkingVisitorBase<ConcreteVisitor>::VisitReblack(
+    Tagged<Map> map, Tagged<HeapObject> object) {
+  if (concrete_visitor()->CanUpdateValuesInHeap() && IsFixedArray(object)) {
+    MarkingProgressTracker& progress_tracker =
+        MutablePage::FromHeapObject(heap_->isolate(), object)
+            ->marking_progress_tracker();
+    if (progress_tracker.IsEnabled()) {
+      Tagged<FixedArray> array = Cast<FixedArray>(object);
+      const size_t size = FixedArray::BodyDescriptor::SizeOf(map, array);
+      concrete_visitor()
+          ->template VisitMapPointerIfNeeded<VisitorId::kVisitFixedArray>(
+              array);
+      VisitPointers(array,
+                    array->RawField(FixedArray::BodyDescriptor::kStartOffset),
+                    array->RawField(static_cast<int>(size)));
+      return size;
+    }
+  }
+  return concrete_visitor()->Visit(map, object);
 }
 
 template <typename ConcreteVisitor>

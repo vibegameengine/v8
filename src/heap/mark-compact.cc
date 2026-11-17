@@ -455,6 +455,7 @@ void MarkCompactCollector::StartMarking(
   // The state for background thread is saved here and maintained for the whole
   // GC cycle. Both CppHeap and regular V8 heap will refer to this flag.
   use_background_threads_in_cycle_ = heap_->ShouldUseBackgroundThreads();
+  ResetGrayMarking();
 
   if (v8_flags.sticky_mark_bits) {
     heap()->Unmark();
@@ -2328,8 +2329,18 @@ std::pair<size_t, size_t> MarkCompactCollector::ProcessMarkingWorklist(
         GarbageCollector::MARK_COMPACTOR, TaskPriority::kUserBlocking);
   }
 
-  while (local_marking_worklists_->Pop(&object) ||
-         local_marking_worklists_->PopOnHold(&object)) {
+  while (true) {
+    bool gray = false;
+    bool reblack = false;
+    if (local_marking_worklists_->Pop(&object) ||
+        local_marking_worklists_->PopOnHold(&object)) {
+    } else if (local_marking_worklists_->PopReblack(&object)) {
+      reblack = true;
+    } else if (local_marking_worklists_->PopGray(&object)) {
+      gray = true;
+    } else {
+      break;
+    }
     // The marking worklist should never contain filler objects.
     CHECK(!IsFreeSpaceOrFiller(object));
     DCHECK(IsHeapObject(object));
@@ -2337,9 +2348,6 @@ std::pair<size_t, size_t> MarkCompactCollector::ProcessMarkingWorklist(
     DCHECK_EQ(HeapUtils::GetOwnerHeap(object), heap_);
     DCHECK(heap_->Contains(object));
     DCHECK(!(marking_state_->IsUnmarked(object)));
-    if (V8_UNLIKELY(recording_gray_objects_)) {
-      gray_objects_.push_back(object.ptr());
-    }
 
     if constexpr (mode ==
                   MarkingWorklistProcessingMode::kProcessRememberedEphemerons) {
@@ -2363,8 +2371,20 @@ std::pair<size_t, size_t> MarkCompactCollector::ProcessMarkingWorklist(
         local_marking_worklists_->SwitchToContext(context);
       }
     }
-    const auto visited_size = marking_visitor_->Visit(map, object);
-    if (visited_size) {
+    size_t visited_size;
+    if (V8_UNLIKELY(reblack)) {
+      visited_size = marking_visitor_->VisitReblack(map, object);
+    } else if (V8_UNLIKELY(gray)) {
+      gray_objects_.push_back(object.ptr());
+      local_marking_worklists_->SetGrayMode(true);
+      marking_visitor_->set_gray_edges(&gray_edges_);
+      visited_size = marking_visitor_->Visit(map, object);
+      marking_visitor_->set_gray_edges(nullptr);
+      local_marking_worklists_->SetGrayMode(false);
+    } else {
+      visited_size = marking_visitor_->Visit(map, object);
+    }
+    if (visited_size && !reblack) {
       MutablePage::FromHeapObject(heap_->isolate(), object)
           ->IncrementLiveBytesAtomically(
               ALIGN_TO_ALLOCATION_ALIGNMENT(visited_size));
@@ -2677,17 +2697,18 @@ Address* GlobalSlot(const v8::Global<v8::Value>& handle) {
 
 class GrayRootMarkerImpl final : public v8::GrayRootMarker {
  public:
-  explicit GrayRootMarkerImpl(RootVisitor* root_visitor)
-      : root_visitor_(root_visitor) {}
+  explicit GrayRootMarkerImpl(MarkCompactCollector* collector)
+      : collector_(collector) {}
 
   void Mark(const v8::Global<v8::Value>& root) override {
     if (root.IsEmpty()) return;
-    root_visitor_->VisitRootPointer(Root::kGlobalHandles, nullptr,
-                                    FullObjectSlot(GlobalSlot(root)));
+    Tagged<Object> object(*GlobalSlot(root));
+    if (!IsHeapObject(object)) return;
+    collector_->MarkGrayRoot(Cast<HeapObject>(object));
   }
 
  private:
-  RootVisitor* root_visitor_;
+  MarkCompactCollector* collector_;
 };
 
 class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
@@ -2759,28 +2780,81 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
 
 }  // namespace
 
-void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
-    RootVisitor* root_visitor) {
-  v8::GrayMarkingClient* client = heap_->gray_marking_client();
-  if (!client) return;
+void MarkCompactCollector::MarkGrayRoot(Tagged<HeapObject> object) {
+  const auto target_worklist = MarkingHelper::ShouldMarkObject(heap_, object);
+  if (!target_worklist) return;
+  MarkingHelper::TryMarkAndPush(heap_, local_marking_worklists_.get(),
+                                marking_state_, target_worklist.value(),
+                                object);
+}
 
-  static const bool gray_log = getenv("VGE_GC_LOG") != nullptr;
-  const auto t_start = v8::base::TimeTicks::Now();
-  recording_gray_objects_ = true;
-  marking_visitor_->set_gray_edges(&gray_edges_);
-  GrayRootMarkerImpl marker(root_visitor);
+void MarkCompactCollector::MarkGrayRoots(v8::GrayMarkingClient* client) {
+  local_marking_worklists_->SetGrayMode(true);
+  GrayRootMarkerImpl marker(this);
   client->MarkGrayRoots(marker);
+  local_marking_worklists_->SetGrayMode(false);
+}
+
+bool MarkCompactCollector::StartGrayMarking() {
+  v8::GrayMarkingClient* client = heap_->gray_marking_client();
+  if (!client || heap_->gray_marking_active()) return false;
+  heap_->SetGrayMarkingActive(true);
+  MarkGrayRoots(client);
+  local_marking_worklists_->ShareWork();
+  return true;
+}
+
+void MarkCompactCollector::ResetGrayMarking() {
+  heap_->SetGrayMarkingActive(false);
+  std::vector<Address>().swap(gray_objects_);
+  std::vector<std::pair<Address, Address>>().swap(gray_edges_);
+  std::vector<Address> objects;
+  std::vector<std::pair<Address, Address>> edges;
+  heap_->concurrent_marking()->CollectGrayRecords(&objects, &edges);
+}
+
+bool MarkCompactCollector::BlackenGrayEphemeronValues() {
+  bool changed = false;
+  Isolate* isolate = heap_->isolate();
+  local_weak_objects()->ephemeron_hash_tables_local.Publish();
+  weak_objects_.ephemeron_hash_tables.Iterate(
+      [&](Tagged<EphemeronHashTable> table) {
+        if (GrayBits::IsGray(isolate, table)) return;
+        for (InternalIndex i : table->IterateEntries()) {
+          Tagged<Object> key_object = table->KeyAt(i);
+          Tagged<Object> value_object = table->ValueAt(i);
+          if (!IsHeapObject(key_object) || !IsHeapObject(value_object)) {
+            continue;
+          }
+          Tagged<HeapObject> key = Cast<HeapObject>(key_object);
+          Tagged<HeapObject> value = Cast<HeapObject>(value_object);
+          if (!MarkingHelper::IsMarkedOrAlwaysLive(heap_, marking_state_,
+                                                   key) ||
+              GrayBits::IsGray(isolate, key) ||
+              !GrayBits::IsGray(isolate, value)) {
+            continue;
+          }
+          const auto target_worklist =
+              MarkingHelper::ShouldMarkObject(heap_, value);
+          if (target_worklist &&
+              MarkingHelper::TryMarkAndPush(heap_, local_marking_worklists_.get(),
+                                            marking_state_,
+                                            target_worklist.value(), value)) {
+            changed = true;
+          }
+        }
+      });
+  return changed;
+}
+
+void MarkCompactCollector::DrainGrayClosure() {
   const bool parallel_gray =
       v8_flags.parallel_marking && UseBackgroundThreadsInCycle() &&
       !linear_ephemeron_marking_;
   if (parallel_gray) {
-    heap_->concurrent_marking()->set_gray_recording(true);
     parallel_marking_ = true;
     const bool fixpoint = MarkTransitiveClosureFixpoint();
     parallel_marking_ = false;
-    heap_->concurrent_marking()->set_gray_recording(false);
-    heap_->concurrent_marking()->CollectGrayRecords(&gray_objects_,
-                                                    &gray_edges_);
     if (!fixpoint) {
       linear_ephemeron_marking_ = true;
       MarkTransitiveClosureLinear();
@@ -2789,11 +2863,38 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
     linear_ephemeron_marking_ = true;
     MarkTransitiveClosureLinear();
   }
+}
+
+void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
+    RootVisitor* root_visitor) {
+  v8::GrayMarkingClient* client = heap_->gray_marking_client();
+  if (!client) return;
+
+  static const bool gray_log = getenv("VGE_GC_LOG") != nullptr;
+  const auto t_start = v8::base::TimeTicks::Now();
+  const bool concurrent_gray = heap_->gray_marking_active();
+  if (!concurrent_gray) heap_->SetGrayMarkingActive(true);
+  MarkGrayRoots(client);
+  DrainGrayClosure();
+  while (BlackenGrayEphemeronValues()) {
+    DrainGrayClosure();
+  }
   CHECK(local_marking_worklists_->IsEmpty());
   CHECK(local_weak_objects()->current_ephemerons_local.IsLocalAndGlobalEmpty());
   CHECK(IsCppHeapMarkingFinished(heap_, local_marking_worklists_.get()));
-  marking_visitor_->set_gray_edges(nullptr);
-  recording_gray_objects_ = false;
+  heap_->concurrent_marking()->CollectGrayRecords(&gray_objects_,
+                                                  &gray_edges_);
+  const size_t recorded_objects = gray_objects_.size();
+  {
+    Isolate* isolate = heap_->isolate();
+    size_t kept = 0;
+    for (Address address : gray_objects_) {
+      if (GrayBits::IsGray(isolate, Cast<HeapObject>(Tagged<Object>(address)))) {
+        gray_objects_[kept++] = address;
+      }
+    }
+    gray_objects_.resize(kept);
+  }
   const auto t_closure = v8::base::TimeTicks::Now();
 
   std::vector<Address> tables;
@@ -2840,10 +2941,11 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
   if (gray_log) {
     const auto t_end = v8::base::TimeTicks::Now();
     fprintf(stderr,
-            "VGEGRAYV8 closure %.3f weak %.3f objects %zu edges %zu "
-            "tables %zu ephemerons %zu weak_refs %zu\n",
-            (t_closure - t_start).InMillisecondsF(),
-            (t_end - t_closure).InMillisecondsF(), gray_objects_.size(),
+            "VGEGRAYV8 concurrent %d closure %.3f weak %.3f recorded %zu "
+            "objects %zu edges %zu tables %zu ephemerons %zu weak_refs %zu\n",
+            concurrent_gray, (t_closure - t_start).InMillisecondsF(),
+            (t_end - t_closure).InMillisecondsF(), recorded_objects,
+            gray_objects_.size(),
             gray_edges_.size(), tables.size(), ephemerons.size(),
             weak_refs.size());
     fflush(stderr);
@@ -2853,8 +2955,7 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
                                weak_refs);
   client->GrayMarkingFinished(result);
 
-  std::vector<Address>().swap(gray_objects_);
-  std::vector<std::pair<Address, Address>>().swap(gray_edges_);
+  ResetGrayMarking();
 }
 
 namespace {
