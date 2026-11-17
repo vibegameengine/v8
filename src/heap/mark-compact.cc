@@ -2778,13 +2778,15 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
       std::vector<std::vector<v8::GrayMarkingEdge>>* edge_chunks,
       const std::vector<Address>& tables,
       const std::vector<v8::GrayMarkingEphemeron>& ephemerons,
-      const std::vector<v8::GrayMarkingWeakRef>& weak_refs)
+      const std::vector<v8::GrayMarkingWeakRef>& weak_refs,
+      const std::vector<v8::GrayMarkingHandle>& handles)
       : marking_state_(marking_state),
         object_chunks_(object_chunks),
         edge_chunks_(edge_chunks),
         tables_(tables),
         ephemerons_(ephemerons),
-        weak_refs_(weak_refs) {}
+        weak_refs_(weak_refs),
+        handles_(handles) {}
 
   uintptr_t AddressOf(const v8::Global<v8::Value>& handle) const override {
     return handle.IsEmpty() ? 0 : *GlobalSlot(handle);
@@ -2826,6 +2828,11 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
     return weak_refs_.data();
   }
 
+  const v8::GrayMarkingHandle* GrayHandles(size_t* count) const override {
+    *count = handles_.size();
+    return handles_.data();
+  }
+
  private:
   MarkingState* marking_state_;
   std::vector<std::vector<Address>>* object_chunks_;
@@ -2833,6 +2840,20 @@ class GrayMarkingResultImpl final : public v8::GrayMarkingResult {
   const std::vector<Address>& tables_;
   const std::vector<v8::GrayMarkingEphemeron>& ephemerons_;
   const std::vector<v8::GrayMarkingWeakRef>& weak_refs_;
+  const std::vector<v8::GrayMarkingHandle>& handles_;
+};
+
+struct GrayHandleCollector {
+  Isolate* isolate;
+  std::vector<v8::GrayMarkingHandle>* out;
+
+  static void Visit(void* data, Address* global, Address object) {
+    auto* self = static_cast<GrayHandleCollector*>(data);
+    Tagged<Object> value(object);
+    if (!IsHeapObject(value)) return;
+    if (!GrayBits::IsGray(self->isolate, Cast<HeapObject>(value))) return;
+    self->out->push_back({reinterpret_cast<uintptr_t>(global), object});
+  }
 };
 
 }  // namespace
@@ -2975,7 +2996,8 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
             "VGEGRAYV8 concurrent %d roots %.3f drain %.3f collect %.3f "
             "filter %.3f closure %.3f weak %.3f recorded %zu "
             "objects %zu edges %zu tables %zu ephemerons %zu weak_refs %zu\n",
-            concurrent_gray, (t_roots - t_start).InMillisecondsF(),
+            concurrent_gray,
+            (t_roots - t_start).InMillisecondsF(),
             (t_drain - t_roots).InMillisecondsF(),
             (t_collect - t_drain).InMillisecondsF(),
             (t_closure - t_collect).InMillisecondsF(),
@@ -2985,9 +3007,15 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
             ephemerons.size(), weak_refs.size());
     fflush(stderr);
   }
+  std::vector<v8::GrayMarkingHandle> gray_handles;
+  if (const uint16_t class_id = client->GrayHandleClassId()) {
+    GrayHandleCollector collector{heap_->isolate(), &gray_handles};
+    heap_->isolate()->global_handles()->IterateWeakResetHandlesWithClassId(
+        class_id, &GrayHandleCollector::Visit, &collector);
+  }
   GrayMarkingResultImpl result(marking_state_, &gray_object_chunks_,
                                &gray_edge_chunks_, tables, ephemerons,
-                               weak_refs);
+                               weak_refs, gray_handles);
   client->GrayMarkingFinished(result);
 
   ResetGrayMarking();
@@ -6784,6 +6812,24 @@ Local<Value> InnerGlobalOfProxy(Isolate* isolate, Local<Value> proxy) {
       internal::Cast<internal::JSAny>(
           internal::Cast<internal::HeapObject>(object)->map()->prototype()),
       i_isolate));
+}
+
+void SetResetHandleRecording(Isolate* isolate, uint16_t class_id) {
+  reinterpret_cast<internal::Isolate*>(isolate)
+      ->global_handles()
+      ->SetResetRecordingClassId(class_id);
+}
+
+void TakeResetHandles(Isolate* isolate, std::vector<uintptr_t>* globals) {
+  std::vector<internal::Address*> reset;
+  reinterpret_cast<internal::Isolate*>(isolate)
+      ->global_handles()
+      ->TakeResetHandles(&reset);
+  globals->clear();
+  globals->reserve(reset.size());
+  for (internal::Address* global : reset) {
+    globals->push_back(reinterpret_cast<uintptr_t>(global));
+  }
 }
 
 void MarkGlobalDuringMarking(Isolate* isolate, const Global<Value>& handle) {

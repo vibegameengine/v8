@@ -89,6 +89,17 @@ class V8_EXPORT_PRIVATE GlobalHandles final {
   void IterateWeakRoots(RootVisitor* v);
   void IterateAllRoots(RootVisitor* v);
   void IterateAllRootsInBlocks(RootVisitor* v, size_t index, size_t stride);
+  void SetResetRecordingClassId(uint16_t class_id) {
+    reset_recording_class_id_ = class_id;
+  }
+  void TakeResetHandles(std::vector<Address*>* out) {
+    out->swap(reset_handles_);
+    reset_handles_.clear();
+  }
+  void IterateWeakResetHandlesWithClassId(
+      uint16_t class_id, void (*callback)(void* data, Address* global,
+                                          Address object),
+      void* data);
   void IterateAllYoungRoots(RootVisitor* v);
 
   // Marks handles that are phantom or have callbacks based on the predicate
@@ -153,6 +164,8 @@ class V8_EXPORT_PRIVATE GlobalHandles final {
                            WeakSlotCallbackWithHeap should_reset_node);
 
   Isolate* const isolate_;
+  uint16_t reset_recording_class_id_ = 0;
+  std::vector<Address*> reset_handles_;
 
   std::unique_ptr<NodeSpace<Node>> regular_nodes_;
   // Contains all nodes holding young objects. Note: when the list

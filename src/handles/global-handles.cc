@@ -698,6 +698,10 @@ V8_INLINE bool GlobalHandles::ResetWeakNodeIfDead(
 
   switch (node->weakness_type()) {
     case WeaknessType::kNoCallback:
+      if (reset_recording_class_id_ &&
+          node->wrapper_class_id() == reset_recording_class_id_) {
+        reset_handles_.push_back(reinterpret_cast<Address*>(node->parameter()));
+      }
       node->ResetPhantomHandle();
       break;
     case WeaknessType::kCallback:
@@ -924,6 +928,19 @@ void GlobalHandles::IterateAllRoots(RootVisitor* v) {
     if (node->IsWeakOrStrongRetainer()) {
       v->VisitRootPointer(Root::kGlobalHandles, node->label(),
                           node->location());
+    }
+  }
+}
+
+void GlobalHandles::IterateWeakResetHandlesWithClassId(
+    uint16_t class_id,
+    void (*callback)(void* data, Address* global, Address object),
+    void* data) {
+  for (Node* node : *regular_nodes_) {
+    if (node->IsWeak() && node->IsPhantomResetHandle() &&
+        node->wrapper_class_id() == class_id) {
+      callback(data, reinterpret_cast<Address*>(node->parameter()),
+               node->object().ptr());
     }
   }
 }

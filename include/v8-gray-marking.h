@@ -33,6 +33,11 @@ struct GrayMarkingWeakRef {
   uintptr_t target;
 };
 
+struct GrayMarkingHandle {
+  uintptr_t global;
+  uintptr_t object;
+};
+
 class GrayRootMarker {
  public:
   virtual void Mark(const Global<Value>& root) = 0;
@@ -61,6 +66,7 @@ class GrayMarkingResult {
   virtual const uintptr_t* EphemeronTables(size_t* count) const = 0;
   virtual const GrayMarkingEphemeron* Ephemerons(size_t* count) const = 0;
   virtual const GrayMarkingWeakRef* WeakRefs(size_t* count) const = 0;
+  virtual const GrayMarkingHandle* GrayHandles(size_t* count) const = 0;
 
  protected:
   ~GrayMarkingResult() = default;
@@ -72,6 +78,7 @@ class GrayMarkingClient {
   virtual void MarkGrayRoots(GrayRootMarker& marker) = 0;
   virtual void GrayMarkingFinished(const GrayMarkingResult& result) = 0;
   virtual bool TracesWrappers() const { return false; }
+  virtual uint16_t GrayHandleClassId() const { return 0; }
   virtual CppHeapPointerTag WrapperTag() const {
     return CppHeapPointerTag::kFirstEmbedderWrappableTag;
   }
@@ -82,6 +89,9 @@ V8_EXPORT void SetGrayMarkingClient(Isolate* isolate, GrayMarkingClient* client)
 V8_EXPORT bool IsGlobalInYoungGeneration(const Global<Value>& handle);
 V8_EXPORT void MarkGlobalDuringMarking(Isolate* isolate,
                                        const Global<Value>& handle);
+V8_EXPORT void SetResetHandleRecording(Isolate* isolate, uint16_t class_id);
+V8_EXPORT void TakeResetHandles(Isolate* isolate,
+                                std::vector<uintptr_t>* globals);
 V8_EXPORT Local<Value> InnerGlobalOfProxy(Isolate* isolate,
                                           Local<Value> proxy);
 
