@@ -2420,7 +2420,7 @@ bool MarkCompactCollector::ProcessEphemeron(Tagged<HeapObject> key,
 
   if (result == EphemeronResult::kUnresolved) {
     local_weak_objects()->next_ephemerons_local.Push(Ephemeron{key, value});
-    return true;
+    return false;
   }
 
   return result == EphemeronResult::kMarkedValue;
