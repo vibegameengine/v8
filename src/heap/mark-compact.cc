@@ -2615,6 +2615,7 @@ void MarkCompactCollector::MarkLiveObjects() {
   const auto a_start = v8::base::TimeTicks::Now();
   const size_t a_main0 = main_marked_bytes_;
   const size_t a_conc0 = heap_->concurrent_marking()->TotalMarkedBytes();
+  double a_gray_ms = 0;
   const bool was_marked_incrementally =
       !heap_->incremental_marking()->IsStopped();
   if (was_marked_incrementally) {
@@ -2709,15 +2710,25 @@ void MarkCompactCollector::MarkLiveObjects() {
               (main_marked_bytes_ - a_main1) / KB, linear_ephemeron_marking_);
       fflush(stderr);
     }
+    const auto a_gray_start = v8::base::TimeTicks::Now();
     MarkGrayRootsAfterBlackFixpoint(&root_visitor);
+    a_gray_ms = (v8::base::TimeTicks::Now() - a_gray_start).InMillisecondsF();
   }
 
+  const auto a_tail_start = v8::base::TimeTicks::Now();
   if (was_marked_incrementally) {
     // Disable the marking barrier after concurrent/parallel marking has
     // finished as it will reset page flags that share the same bitmap as
     // the evacuation candidate bit.
     MarkingBarrier::DeactivateAll(heap_);
     heap_->isolate()->traced_handles()->SetIsMarking(false);
+  }
+  if (V8_UNLIKELY(atomic_log)) {
+    const auto a_end = v8::base::TimeTicks::Now();
+    fprintf(stderr, "VGEATOMIC2 gray_total %.3f tail %.3f total %.3f\n",
+            a_gray_ms, (a_end - a_tail_start).InMillisecondsF(),
+            (a_end - a_start).InMillisecondsF());
+    fflush(stderr);
   }
 
   epoch_++;
@@ -3035,18 +3046,30 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
             ephemerons.size(), weak_refs.size());
     fflush(stderr);
   }
+  const auto t_handles0 = v8::base::TimeTicks::Now();
   std::vector<v8::GrayMarkingHandle> gray_handles;
   if (const uint16_t class_id = client->GrayHandleClassId()) {
     GrayHandleCollector collector{heap_->isolate(), &gray_handles};
     heap_->isolate()->global_handles()->IterateWeakResetHandlesWithClassId(
         class_id, &GrayHandleCollector::Visit, &collector);
   }
+  const auto t_handles1 = v8::base::TimeTicks::Now();
   GrayMarkingResultImpl result(marking_state_, &gray_object_chunks_,
                                &gray_edge_chunks_, tables, ephemerons,
                                weak_refs, gray_handles);
   client->GrayMarkingFinished(result);
+  const auto t_client = v8::base::TimeTicks::Now();
 
   ResetGrayMarking();
+  if (gray_log) {
+    const auto t_reset = v8::base::TimeTicks::Now();
+    fprintf(stderr, "VGEGRAYTAIL weak_total %.3f handles %.3f client %.3f reset %.3f\n",
+            (t_handles0 - t_closure).InMillisecondsF(),
+            (t_handles1 - t_handles0).InMillisecondsF(),
+            (t_client - t_handles1).InMillisecondsF(),
+            (t_reset - t_client).InMillisecondsF());
+    fflush(stderr);
+  }
 }
 
 namespace {
