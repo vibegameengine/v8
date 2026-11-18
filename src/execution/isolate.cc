@@ -8043,6 +8043,30 @@ void Isolate::DetachGlobal(DirectHandle<NativeContext> env) {
   env->set_security_token(env->global_object());
 }
 
+void Isolate::AttachGlobalProxy(DirectHandle<NativeContext> env,
+                                DirectHandle<JSGlobalProxy> global_proxy) {
+  DirectHandle<JSGlobalObject> global_object(env->global_object(), this);
+  DirectHandle<JSGlobalProxy> current(env->global_proxy(), this);
+  ReadOnlyRoots roots(this);
+  if (*current != *global_proxy && !current->IsDetachedFrom(*global_object)) {
+    JSObject::ForceSetPrototype(this, current, factory()->null_value());
+    current->map()->set_map(this, roots.meta_map());
+    current->map()->set_constructor_or_back_pointer(roots.null_value(),
+                                                    kRelaxedStore);
+  }
+  DirectHandle<JSFunction> function(env->global_proxy_function(), this);
+  factory()->ReinitializeJSGlobalProxy(global_proxy, function);
+  JSObject::ForceSetPrototype(this, global_proxy, global_object);
+  global_proxy->map()->set_map(this, env->meta_map());
+  global_object->set_global_proxy(*global_proxy);
+  global_object->set_global_proxy_for_api(*global_proxy);
+  env->set_global_proxy_object(*global_proxy);
+  if (env->microtask_queue(this) == nullptr) {
+    env->set_microtask_queue(this, default_microtask_queue());
+  }
+  DCHECK(!global_proxy->IsDetachedFrom(*global_object));
+}
+
 void Isolate::SetIsLoading(bool is_loading) {
   if (is_loading) {
     heap()->NotifyLoadingStarted();

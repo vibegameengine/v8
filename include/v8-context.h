@@ -69,6 +69,8 @@ class V8_EXPORT Context : public Data {
    */
   void DetachGlobal();
 
+  void AttachGlobalProxy(Local<Object> global_proxy);
+
   /**
    * Creates a new context and returns a handle to the newly allocated
    * context.
