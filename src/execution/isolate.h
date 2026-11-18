@@ -1977,8 +1977,8 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
 
   // Detach the environment from its outer global object.
   void DetachGlobal(DirectHandle<NativeContext> env);
-  void AttachGlobalProxy(DirectHandle<NativeContext> env,
-                         DirectHandle<JSGlobalProxy> global_proxy);
+  void ReattachGlobal(DirectHandle<NativeContext> env,
+                      MicrotaskQueue* microtask_queue);
 
   std::vector<Tagged<Object>>* startup_object_cache() {
     return &startup_object_cache_;

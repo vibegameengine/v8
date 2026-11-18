@@ -69,7 +69,7 @@ class V8_EXPORT Context : public Data {
    */
   void DetachGlobal();
 
-  void AttachGlobalProxy(Local<Object> global_proxy);
+  void ReattachGlobal(MicrotaskQueue* microtask_queue);
 
   /**
    * Creates a new context and returns a handle to the newly allocated

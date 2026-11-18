@@ -7329,14 +7329,12 @@ void Context::DetachGlobal() {
   i_isolate->DetachGlobal(context);
 }
 
-void Context::AttachGlobalProxy(Local<Object> global_proxy) {
+void Context::ReattachGlobal(MicrotaskQueue* microtask_queue) {
   auto context = Utils::OpenDirectHandle(this);
   i::Isolate* i_isolate = i::Isolate::Current();
   EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
-  auto proxy = Utils::OpenDirectHandle(*global_proxy);
-  Utils::ApiCheck(i::IsJSGlobalProxy(*proxy), "v8::Context::AttachGlobalProxy",
-                  "Bad object provided, expecting JSGlobalProxy");
-  i_isolate->AttachGlobalProxy(context, i::Cast<i::JSGlobalProxy>(proxy));
+  i_isolate->ReattachGlobal(context,
+                            static_cast<i::MicrotaskQueue*>(microtask_queue));
 }
 
 Local<v8::Object> Context::GetExtrasBindingObject() {
