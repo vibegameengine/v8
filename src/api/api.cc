@@ -5464,11 +5464,9 @@ vge::DataLookup vge::LookupDataProperty(Local<Context> context,
                                         Local<Object> object, Local<Name> key,
                                         Local<Value>* out) {
   auto i_isolate = i::Isolate::Current();
-  EnterV8NoScriptScope<InternalEscapableScope> api_scope{
-      i_isolate, context, RCCId::kAPI_Object_HasRealNamedProperty};
+  EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
   auto self = Utils::OpenDirectHandle(*object);
-  auto key_obj = Utils::OpenDirectHandle(*key);
-  i::PropertyKey lookup_key(i_isolate, key_obj);
+  i::PropertyKey lookup_key(i_isolate, Utils::OpenDirectHandle(*key));
   i::LookupIterator it(i_isolate, self, lookup_key, self,
                        i::LookupIterator::PROTOTYPE_CHAIN);
   if (it.state() == i::LookupIterator::NOT_FOUND) {
@@ -5478,8 +5476,55 @@ vge::DataLookup vge::LookupDataProperty(Local<Context> context,
       *it.GetHolder<i::JSReceiver>() != *self) {
     return DataLookup::kOther;
   }
-  *out = api_scope.Escape(Utils::ToLocal(it.GetDataValue()));
+  *out = Utils::ToLocal(it.GetDataValue());
   return DataLookup::kOwnData;
+}
+
+bool vge::IsNativeDataPropertyWith(Local<Context> context,
+                                   Local<Object> object, Local<Name> key,
+                                   AccessorNameGetterCallback getter) {
+  auto i_isolate = i::Isolate::Current();
+  EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
+  i::HandleScope scope(i_isolate);
+  auto self = Utils::OpenDirectHandle(*object);
+  i::PropertyKey lookup_key(i_isolate, Utils::OpenDirectHandle(*key));
+  i::LookupIterator it(i_isolate, self, lookup_key, self,
+                       i::LookupIterator::OWN_SKIP_INTERCEPTOR);
+  while (it.state() == i::LookupIterator::ACCESS_CHECK) {
+    it.Next();
+  }
+  if (it.state() != i::LookupIterator::ACCESSOR) {
+    return false;
+  }
+  i::DirectHandle<i::Object> accessors = it.GetAccessors();
+  if (!i::IsAccessorInfo(*accessors)) {
+    return false;
+  }
+  return i::Cast<i::AccessorInfo>(*accessors)->getter(i_isolate) ==
+         reinterpret_cast<i::Address>(getter);
+}
+
+bool vge::ReadDataProperties(Local<Context> context, Local<Object> object,
+                             const Local<Name>* keys, size_t count,
+                             Local<Value>* values) {
+  auto i_isolate = i::Isolate::Current();
+  EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
+  auto self = Utils::OpenDirectHandle(*object);
+  for (size_t n = 0; n < count; ++n) {
+    i::PropertyKey lookup_key(i_isolate, Utils::OpenDirectHandle(*keys[n]));
+    i::LookupIterator it(i_isolate, self, lookup_key, self,
+                         i::LookupIterator::PROTOTYPE_CHAIN);
+    if (it.state() == i::LookupIterator::NOT_FOUND) {
+      values[n] = Local<Value>();
+      continue;
+    }
+    if (it.state() != i::LookupIterator::DATA ||
+        *it.GetHolder<i::JSReceiver>() != *self) {
+      return false;
+    }
+    values[n] = Utils::ToLocal(it.GetDataValue());
+  }
+  return true;
 }
 
 Maybe<PropertyAttribute> v8::Object::GetRealNamedPropertyAttributes(

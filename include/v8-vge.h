@@ -27,6 +27,24 @@ V8_EXPORT DataLookup LookupDataProperty(Local<Context> context,
                                         Local<Object> object, Local<Name> key,
                                         Local<Value>* out);
 
+/**
+ * LookupDataProperty for several keys at once. Each value is the own data
+ * property's value, or empty when no property of that name exists anywhere on
+ * the chain. Returns false as soon as a key finds anything else. Values are
+ * created in the caller's HandleScope.
+ */
+V8_EXPORT bool ReadDataProperties(Local<Context> context, Local<Object> object,
+                                  const Local<Name>* keys, size_t count,
+                                  Local<Value>* values);
+
+/**
+ * Whether |key| is an own native data property of |object| (an accessor set
+ * with SetNativeDataProperty) whose getter is |getter|.
+ */
+V8_EXPORT bool IsNativeDataPropertyWith(Local<Context> context,
+                                        Local<Object> object, Local<Name> key,
+                                        AccessorNameGetterCallback getter);
+
 enum class FastArrayResult {
   kFinished,
   kBreak,

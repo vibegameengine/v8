@@ -1273,7 +1273,8 @@ MaybeObjectHandle LoadIC::ComputeHandler(LookupIterator* lookup) {
         Handle<Smi> smi_handler;
 
         CallOptimization call_optimization(isolate(), getter);
-        if (call_optimization.is_simple_api_call()) {
+        if (call_optimization.is_simple_api_call() &&
+            !(IsJSGlobalObject(*holder) && !holder->HasFastProperties())) {
           CallOptimization::HolderLookup holder_lookup;
           DirectHandle<JSObject> api_holder =
               call_optimization.LookupHolderOfExpectedType(isolate(), map,
