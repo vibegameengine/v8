@@ -373,10 +373,10 @@ bool MarkingHelper::TryMarkAndPush(Heap* heap,
     return true;
   }
   if (V8_UNLIKELY(heap->gray_marking_active()) &&
-      V8_UNLIKELY(DeferredReblack::IsActive())) {
+      V8_UNLIKELY(heap->gray_bitmaps()->IsReblackActive())) {
     std::atomic_thread_fence(std::memory_order_seq_cst);
     if (GrayBits::IsGray(heap->isolate(), object)) {
-      DeferredReblack::Add(object.ptr());
+      heap->gray_bitmaps()->AddReblack(object.ptr());
     }
     return false;
   }

@@ -2805,8 +2805,8 @@ void MarkCompactCollector::MarkLiveObjects() {
   const auto a_stopped = v8::base::TimeTicks::Now();
   if (heap_->gray_marking_active()) {
     std::vector<Address> stale_seeds;
-    DeferredReblack::Take(&stale_seeds);
-    DeferredReblack::SetActive(true);
+    heap_->gray_bitmaps()->TakeReblack(&stale_seeds);
+    heap_->gray_bitmaps()->SetReblackActive(true);
   }
   CppHeap::From(heap_->cpp_heap_)
       ->EnterFinalPause(heap_->embedder_stack_state_);
@@ -2899,7 +2899,7 @@ void MarkCompactCollector::MarkLiveObjects() {
       fflush(stderr);
     }
     g_vge_seed_budget.store(0, std::memory_order_relaxed);
-    DeferredReblack::SetActive(false);
+    heap_->gray_bitmaps()->SetReblackActive(false);
     const auto a_gray_start = v8::base::TimeTicks::Now();
     MarkGrayRootsAfterBlackFixpoint(&root_visitor);
     a_gray_ms = (v8::base::TimeTicks::Now() - a_gray_start).InMillisecondsF();
@@ -3288,7 +3288,7 @@ void MarkCompactCollector::MarkGrayRootsAfterBlackFixpoint(
   }
   const auto t_handles1 = v8::base::TimeTicks::Now();
   std::vector<Address> reblack_seeds;
-  DeferredReblack::Take(&reblack_seeds);
+  heap_->gray_bitmaps()->TakeReblack(&reblack_seeds);
   GrayMarkingResultImpl result(marking_state_, &gray_object_chunks_,
                                &gray_edge_chunks_, tables, ephemerons,
                                weak_refs, gray_handles, reblack_seeds);

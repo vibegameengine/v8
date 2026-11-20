@@ -25,24 +25,21 @@ class GrayBitmaps final {
   void Forget(MutablePage* page);
   void ReleaseAll();
 
+  void SetReblackActive(bool active) {
+    reblack_active_.store(active, std::memory_order_relaxed);
+  }
+  V8_INLINE bool IsReblackActive() const {
+    return reblack_active_.load(std::memory_order_relaxed);
+  }
+  void AddReblack(Address object);
+  void TakeReblack(std::vector<Address>* seeds);
+
  private:
   base::Mutex mutex_;
   std::unordered_map<MutablePage*, std::unique_ptr<MarkingBitmap>> bitmaps_;
-};
-
-class DeferredReblack final : public AllStatic {
- public:
-  static void SetActive(bool active) {
-    active_.store(active, std::memory_order_relaxed);
-  }
-  static V8_INLINE bool IsActive() {
-    return active_.load(std::memory_order_relaxed);
-  }
-  static void Add(Address object);
-  static void Take(std::vector<Address>* seeds);
-
- private:
-  static std::atomic<bool> active_;
+  std::atomic<bool> reblack_active_{false};
+  base::Mutex reblack_mutex_;
+  std::vector<Address> reblack_seeds_;
 };
 
 struct GrayBits final : public AllStatic {
