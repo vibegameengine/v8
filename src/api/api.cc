@@ -17,6 +17,7 @@
 
 #include "include/v8-array-buffer.h"
 #include "include/v8-callbacks.h"
+#include "include/v8-vge.h"
 #include "include/v8-cppgc.h"
 #include "include/v8-date.h"
 #include "include/v8-embedder-state-scope.h"
@@ -5457,6 +5458,28 @@ MaybeLocal<Value> v8::Object::GetRealNamedProperty(Local<Context> context,
   MaybeLocal<Value> result = Utils::ToMaybeLocal(i::Object::GetProperty(&it));
   if (!it.IsFound()) return {};
   return api_scope.EscapeMaybe(result);
+}
+
+vge::DataLookup vge::LookupDataProperty(Local<Context> context,
+                                        Local<Object> object, Local<Name> key,
+                                        Local<Value>* out) {
+  auto i_isolate = i::Isolate::Current();
+  EnterV8NoScriptScope<InternalEscapableScope> api_scope{
+      i_isolate, context, RCCId::kAPI_Object_HasRealNamedProperty};
+  auto self = Utils::OpenDirectHandle(*object);
+  auto key_obj = Utils::OpenDirectHandle(*key);
+  i::PropertyKey lookup_key(i_isolate, key_obj);
+  i::LookupIterator it(i_isolate, self, lookup_key, self,
+                       i::LookupIterator::PROTOTYPE_CHAIN);
+  if (it.state() == i::LookupIterator::NOT_FOUND) {
+    return DataLookup::kAbsent;
+  }
+  if (it.state() != i::LookupIterator::DATA ||
+      *it.GetHolder<i::JSReceiver>() != *self) {
+    return DataLookup::kOther;
+  }
+  *out = api_scope.Escape(Utils::ToLocal(it.GetDataValue()));
+  return DataLookup::kOwnData;
 }
 
 Maybe<PropertyAttribute> v8::Object::GetRealNamedPropertyAttributes(

@@ -3836,6 +3836,7 @@ v8_header_set("v8_version") {
     "include/v8-value-serializer-version.h",
     "include/v8-version-string.h",
     "include/v8-version.h",
+    "include/v8-vge.h",
   ]
 }
 

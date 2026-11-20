@@ -1,0 +1,32 @@
+#ifndef INCLUDE_V8_VGE_H_
+#define INCLUDE_V8_VGE_H_
+
+#include "v8-context.h"
+#include "v8-local-handle.h"
+#include "v8-object.h"
+#include "v8config.h"
+
+namespace v8 {
+namespace vge {
+
+enum class DataLookup {
+  kAbsent,
+  kOwnData,
+  kOther,
+};
+
+/**
+ * Looks |key| up on |object| and its prototype chain without running script.
+ * kOwnData: an own data property, its value is stored in |out|.
+ * kAbsent: no property of that name anywhere on the chain.
+ * kOther: anything else (an accessor, an inherited property, an interceptor,
+ * a proxy or an access check on the way).
+ */
+V8_EXPORT DataLookup LookupDataProperty(Local<Context> context,
+                                        Local<Object> object, Local<Name> key,
+                                        Local<Value>* out);
+
+}  // namespace vge
+}  // namespace v8
+
+#endif  // INCLUDE_V8_VGE_H_
