@@ -1,6 +1,7 @@
 #ifndef INCLUDE_V8_VGE_H_
 #define INCLUDE_V8_VGE_H_
 
+#include "v8-container.h"
 #include "v8-context.h"
 #include "v8-local-handle.h"
 #include "v8-object.h"
@@ -25,6 +26,24 @@ enum class DataLookup {
 V8_EXPORT DataLookup LookupDataProperty(Local<Context> context,
                                         Local<Object> object, Local<Name> key,
                                         Local<Value>* out);
+
+enum class FastArrayResult {
+  kFinished,
+  kBreak,
+  kNotFast,
+  kException,
+};
+
+/**
+ * The fast path of Array::Iterate alone: calls |callback| for every element
+ * when the array has no accessors and its prototype chain has no elements
+ * (holes read as undefined), and returns kNotFast without touching the array
+ * otherwise. It never runs script.
+ */
+V8_EXPORT FastArrayResult IterateFastArray(Local<Context> context,
+                                           Local<Array> array,
+                                           Array::IterationCallback callback,
+                                           void* callback_data);
 
 }  // namespace vge
 }  // namespace v8

@@ -8516,6 +8516,25 @@ FastIterateResult FastIterateArray(DirectHandle<JSArray> array,
 
 }  // namespace internal
 
+vge::FastArrayResult vge::IterateFastArray(Local<Context> context,
+                                           Local<Array> array,
+                                           Array::IterationCallback callback,
+                                           void* callback_data) {
+  auto self = Utils::OpenDirectHandle(*array);
+  i::Isolate* isolate = i::Isolate::Current();
+  switch (i::FastIterateArray(self, isolate, callback, callback_data)) {
+    case i::FastIterateResult::kFinished:
+      return FastArrayResult::kFinished;
+    case i::FastIterateResult::kBreak:
+      return FastArrayResult::kBreak;
+    case i::FastIterateResult::kException:
+      return FastArrayResult::kException;
+    case i::FastIterateResult::kSlowPath:
+      return FastArrayResult::kNotFast;
+  }
+  return FastArrayResult::kNotFast;
+}
+
 Maybe<void> v8::Array::Iterate(Local<Context> context,
                                v8::Array::IterationCallback callback,
                                void* callback_data) {
