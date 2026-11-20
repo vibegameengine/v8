@@ -5504,6 +5504,48 @@ bool vge::IsNativeDataPropertyWith(Local<Context> context,
          reinterpret_cast<i::Address>(getter);
 }
 
+bool vge::AdoptAccessorMap(Local<Object> target, Local<Object> exemplar) {
+  auto i_isolate = i::Isolate::Current();
+  EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
+  i::HandleScope scope(i_isolate);
+  auto self = Utils::OpenDirectHandle(*target);
+  auto model = Utils::OpenDirectHandle(*exemplar);
+  if (!i::IsJSObject(*self) || !i::IsJSObject(*model)) {
+    return false;
+  }
+  i::Tagged<i::Map> from = i::Cast<i::JSObject>(*self)->map();
+  i::Tagged<i::Map> to = i::Cast<i::JSObject>(*model)->map();
+  if (from == to) {
+    return true;
+  }
+  if (from->is_dictionary_map() || to->is_dictionary_map() ||
+      from->is_deprecated() || to->is_deprecated() ||
+      from->is_prototype_map()) {
+    return false;
+  }
+  i::Tagged<i::Map> current = to;
+  while (current != from) {
+    i::Tagged<i::Map> parent;
+    if (!current->TryGetBackPointer(&parent)) {
+      return false;
+    }
+    int count = current->NumberOfOwnDescriptors();
+    if (count != parent->NumberOfOwnDescriptors() + 1) {
+      return false;
+    }
+    i::PropertyDetails details =
+        current->instance_descriptors()->GetDetails(i::InternalIndex(count - 1));
+    if (details.kind() != i::PropertyKind::kAccessor ||
+        details.location() != i::PropertyLocation::kDescriptor) {
+      return false;
+    }
+    current = parent;
+  }
+  i::JSObject::MigrateToMap(i_isolate, i::Cast<i::JSObject>(self),
+                            i::direct_handle(to, i_isolate));
+  return true;
+}
+
 bool vge::ReadDataProperties(Local<Context> context, Local<Object> object,
                              const Local<Name>* keys, size_t count,
                              Local<Value>* values) {

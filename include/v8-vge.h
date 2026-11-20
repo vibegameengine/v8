@@ -58,6 +58,14 @@ enum class FastArrayResult {
  * (holes read as undefined), and returns kNotFast without touching the array
  * otherwise. It never runs script.
  */
+/**
+ * Gives |target| the map of |exemplar| when that map is reached from
+ * |target|'s map by transitions that each add one accessor-constant property
+ * (no fields), so |target| ends up with the same accessors as |exemplar|.
+ * Returns false and leaves |target| untouched otherwise. It never runs script.
+ */
+V8_EXPORT bool AdoptAccessorMap(Local<Object> target, Local<Object> exemplar);
+
 V8_EXPORT FastArrayResult IterateFastArray(Local<Context> context,
                                            Local<Array> array,
                                            Array::IterationCallback callback,
