@@ -5,6 +5,7 @@
 #include "v8-context.h"
 #include "v8-local-handle.h"
 #include "v8-object.h"
+#include "v8-script.h"
 #include "v8config.h"
 
 namespace v8 {
@@ -65,6 +66,13 @@ enum class FastArrayResult {
  * Returns false and leaves |target| untouched otherwise. It never runs script.
  */
 V8_EXPORT bool AdoptAccessorMap(Local<Object> target, Local<Object> exemplar);
+
+V8_EXPORT void MarkAsPrototype(Local<Object> object);
+
+V8_EXPORT Local<Data> ScriptHostDefinedOptions(Local<UnboundScript> script);
+
+V8_EXPORT Local<Data> ScriptHostDefinedOptions(
+    Local<UnboundModuleScript> script);
 
 V8_EXPORT FastArrayResult IterateFastArray(Local<Context> context,
                                            Local<Array> array,

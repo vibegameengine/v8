@@ -5546,6 +5546,41 @@ bool vge::AdoptAccessorMap(Local<Object> target, Local<Object> exemplar) {
   return true;
 }
 
+void vge::MarkAsPrototype(Local<Object> object) {
+  auto i_isolate = i::Isolate::Current();
+  EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
+  i::HandleScope scope(i_isolate);
+  auto self = Utils::OpenDirectHandle(*object);
+  if (!i::IsJSObjectThatCanBeTrackedAsPrototype(*self)) {
+    return;
+  }
+  i::JSObject::OptimizeAsPrototype(i::Cast<i::JSObject>(self));
+}
+
+namespace {
+
+Local<Data> HostDefinedOptionsOfScript(
+    i::DirectHandle<i::SharedFunctionInfo> function_info) {
+  if (!i::IsScript(function_info->script())) {
+    return {};
+  }
+  i::Isolate* i_isolate = i::Isolate::Current();
+  EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
+  return ToApiHandle<Data>(i::direct_handle(
+      i::Cast<i::Script>(function_info->script())->host_defined_options(),
+      i_isolate));
+}
+
+}  // namespace
+
+Local<Data> vge::ScriptHostDefinedOptions(Local<UnboundScript> script) {
+  return HostDefinedOptionsOfScript(Utils::OpenDirectHandle(*script));
+}
+
+Local<Data> vge::ScriptHostDefinedOptions(Local<UnboundModuleScript> script) {
+  return HostDefinedOptionsOfScript(Utils::OpenDirectHandle(*script));
+}
+
 bool vge::ReadDataProperties(Local<Context> context, Local<Object> object,
                              const Local<Name>* keys, size_t count,
                              Local<Value>* values) {
