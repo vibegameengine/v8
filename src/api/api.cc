@@ -5573,6 +5573,25 @@ Local<Data> HostDefinedOptionsOfScript(
 
 }  // namespace
 
+uintptr_t vge::TopmostJavaScriptFrame(Isolate* isolate) {
+  i::JavaScriptStackFrameIterator it(reinterpret_cast<i::Isolate*>(isolate));
+  return it.done() ? 0 : it.frame()->fp();
+}
+
+Local<Value> vge::ApiFunctionData(Local<Function> function) {
+  auto self = Utils::OpenDirectHandle(*function);
+  if (!i::IsJSFunction(*self)) {
+    return {};
+  }
+  i::Tagged<i::SharedFunctionInfo> shared = i::Cast<i::JSFunction>(*self)->shared();
+  if (!shared->IsApiFunction()) {
+    return {};
+  }
+  i::Isolate* i_isolate = i::Isolate::Current();
+  return Utils::ToLocal(i::direct_handle(
+      shared->api_func_data()->callback_data(kAcquireLoad), i_isolate));
+}
+
 Local<Data> vge::ScriptHostDefinedOptions(Local<UnboundScript> script) {
   return HostDefinedOptionsOfScript(Utils::OpenDirectHandle(*script));
 }
