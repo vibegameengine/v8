@@ -73,6 +73,9 @@ V8_EXPORT Local<Value> ApiFunctionData(Local<Function> function);
 
 V8_EXPORT uintptr_t TopmostJavaScriptFrame(Isolate* isolate);
 
+V8_EXPORT bool StartIncrementalGarbageCollection(Isolate* isolate,
+                                                 bool reduce_memory);
+
 V8_EXPORT Local<Data> ScriptHostDefinedOptions(Local<UnboundScript> script);
 
 V8_EXPORT Local<Data> ScriptHostDefinedOptions(

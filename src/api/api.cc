@@ -80,6 +80,7 @@
 #include "src/heap/heap-inl.h"
 #include "src/heap/heap-layout-inl.h"
 #include "src/heap/heap-write-barrier.h"
+#include "src/heap/incremental-marking.h"
 #include "src/heap/safepoint.h"
 #include "src/heap/visit-object.h"
 #include "src/init/bootstrapper.h"
@@ -5576,6 +5577,19 @@ Local<Data> HostDefinedOptionsOfScript(
 uintptr_t vge::TopmostJavaScriptFrame(Isolate* isolate) {
   i::JavaScriptStackFrameIterator it(reinterpret_cast<i::Isolate*>(isolate));
   return it.done() ? 0 : it.frame()->fp();
+}
+
+bool vge::StartIncrementalGarbageCollection(Isolate* isolate,
+                                            bool reduce_memory) {
+  i::Heap* heap = reinterpret_cast<i::Isolate*>(isolate)->heap();
+  if (!i::v8_flags.incremental_marking ||
+      !heap->incremental_marking()->IsStopped()) {
+    return false;
+  }
+  heap->StartIncrementalMarking(
+      reduce_memory ? i::GCFlag::kReduceMemoryFootprint : i::GCFlag::kNoFlags,
+      i::GarbageCollectionReason::kExternalFinalize);
+  return !heap->incremental_marking()->IsStopped();
 }
 
 Local<Value> vge::ApiFunctionData(Local<Function> function) {
