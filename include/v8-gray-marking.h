@@ -89,6 +89,8 @@ class GrayMarkingClient {
 };
 
 V8_EXPORT void SetGrayMarkingClient(Isolate* isolate, GrayMarkingClient* client);
+V8_EXPORT bool IsIncrementalMarking(Isolate* isolate);
+V8_EXPORT void FinishIncrementalMarking(Isolate* isolate);
 V8_EXPORT bool IsGlobalInYoungGeneration(const Global<Value>& handle);
 V8_EXPORT void MarkGlobalDuringMarking(Isolate* isolate,
                                        const Global<Value>& handle);

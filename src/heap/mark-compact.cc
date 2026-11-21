@@ -7136,6 +7136,23 @@ void SetGrayMarkingClient(Isolate* isolate, GrayMarkingClient* client) {
       ->set_gray_marking_client(client);
 }
 
+bool IsIncrementalMarking(Isolate* isolate) {
+  return reinterpret_cast<internal::Isolate*>(isolate)
+      ->heap()
+      ->incremental_marking()
+      ->IsMajorMarking();
+}
+
+void FinishIncrementalMarking(Isolate* isolate) {
+  internal::Heap* heap = reinterpret_cast<internal::Isolate*>(isolate)->heap();
+  CHECK(!heap->IsInGC());
+  CHECK(!heap->IsTearingDown());
+  if (heap->incremental_marking()->IsMajorMarking()) {
+    heap->FinalizeIncrementalMarkingAtomically(
+        internal::GarbageCollectionReason::kExternalFinalize);
+  }
+}
+
 Local<Value> InnerGlobalOfProxy(Isolate* isolate, Local<Value> proxy) {
   internal::Tagged<internal::Object> object(
       internal::ValueHelper::ValueAsAddress(*proxy));
