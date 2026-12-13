@@ -1006,7 +1006,8 @@ void* OS::Allocate(void* hint, size_t size, size_t alignment,
   DCHECK_LE(page_size, alignment);
   hint = AlignedAddress(hint, alignment);
 
-  DWORD flags = (access == OS::MemoryPermission::kNoAccess)
+  DWORD flags = (access == OS::MemoryPermission::kNoAccess ||
+                 access == OS::MemoryPermission::kNoAccessWillJitLater)
                     ? MEM_RESERVE
                     : MEM_RESERVE | MEM_COMMIT;
   DWORD protect = GetProtectionFromMemoryPermission(access);
@@ -1061,7 +1062,8 @@ void OS::Release(void* address, size_t size) {
 bool OS::SetPermissions(void* address, size_t size, MemoryPermission access) {
   DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % CommitPageSize());
   DCHECK_EQ(0, size % CommitPageSize());
-  if (access == MemoryPermission::kNoAccess) {
+  if (access == MemoryPermission::kNoAccess ||
+      access == MemoryPermission::kNoAccessWillJitLater) {
     return VirtualFree(address, size, MEM_DECOMMIT) != 0;
   }
   DWORD protect = GetProtectionFromMemoryPermission(access);
@@ -1827,6 +1829,106 @@ void Thread::SetThreadLocal(LocalStorageKey key, void* value) {
 }
 
 void OS::AdjustSchedulingParams() {}
+
+void* OS::AllocateWithinRange(OS::Address boundary_start,
+                              OS::Address boundary_end, size_t size,
+                              size_t alignment, MemoryPermission access) {
+  EnsureWin32MemoryAPILoaded();
+  if (!VirtualAlloc2) return nullptr;
+  const size_t page_size = AllocatePageSize();
+  alignment = std::max(alignment, page_size);
+  size = RoundUp(size, page_size);
+  const uintptr_t low = RoundUp(boundary_start, alignment);
+  const uintptr_t high_excl = RoundDown(boundary_end, page_size);
+  if (low >= high_excl || high_excl - low < size) return nullptr;
+  MEM_ADDRESS_REQUIREMENTS req = {};
+  req.LowestStartingAddress = reinterpret_cast<PVOID>(low);
+  req.HighestEndingAddress = reinterpret_cast<PVOID>(high_excl - 1);
+  req.Alignment = alignment;
+  MEM_EXTENDED_PARAMETER ext = {};
+  ext.Type = MemExtendedParameterAddressRequirements;
+  ext.Pointer = &req;
+  DWORD flags = (access == OS::MemoryPermission::kNoAccess ||
+                 access == OS::MemoryPermission::kNoAccessWillJitLater)
+                    ? MEM_RESERVE
+                    : MEM_RESERVE | MEM_COMMIT;
+  DWORD protect = GetProtectionFromMemoryPermission(access);
+  return VirtualAlloc2(GetCurrentProcess(), nullptr, size, flags, protect, &ext,
+                       1);
+}
+
+bool OS::CreateWritableSharedSection(size_t total_size,
+                                     void** out_writable_view,
+                                     void** out_rw_handle) {
+  if (!out_writable_view || !out_rw_handle || total_size == 0) return false;
+  *out_writable_view = nullptr;
+  *out_rw_handle = nullptr;
+  DWORD size_hi = static_cast<DWORD>(static_cast<uint64_t>(total_size) >> 32);
+  DWORD size_lo = static_cast<DWORD>(total_size & 0xFFFFFFFFu);
+  HANDLE rw = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
+                                 size_hi, size_lo, nullptr);
+  if (!rw) return false;
+  void* view = MapViewOfFile(rw, FILE_MAP_WRITE, 0, 0, total_size);
+  if (!view) {
+    CloseHandle(rw);
+    return false;
+  }
+  *out_writable_view = view;
+  *out_rw_handle = rw;
+  return true;
+}
+
+void* OS::FinalizeReadOnlySharedSection(void* writable_view, void* rw_handle) {
+  if (writable_view) {
+    UnmapViewOfFile(writable_view);
+  }
+  if (!rw_handle) return nullptr;
+  HANDLE ro = nullptr;
+  BOOL ok = DuplicateHandle(GetCurrentProcess(), static_cast<HANDLE>(rw_handle),
+                            GetCurrentProcess(), &ro, FILE_MAP_READ, FALSE, 0);
+  CloseHandle(static_cast<HANDLE>(rw_handle));
+  return ok ? static_cast<void*>(ro) : nullptr;
+}
+
+const void* OS::MapReadOnlySharedSection(void* ro_handle, size_t offset,
+                                         size_t size,
+                                         size_t* out_mapped_size) {
+  if (out_mapped_size) *out_mapped_size = 0;
+  if (!ro_handle) return nullptr;
+  DWORD off_hi = static_cast<DWORD>(static_cast<uint64_t>(offset) >> 32);
+  DWORD off_lo = static_cast<DWORD>(offset & 0xFFFFFFFFu);
+  void* view = MapViewOfFile(static_cast<HANDLE>(ro_handle), FILE_MAP_READ,
+                             off_hi, off_lo, size);
+  if (!view) return nullptr;
+  if (out_mapped_size) {
+    MEMORY_BASIC_INFORMATION mbi = {};
+    if (VirtualQuery(view, &mbi, sizeof(mbi)) == 0) {
+      UnmapViewOfFile(view);
+      return nullptr;
+    }
+    *out_mapped_size = mbi.RegionSize;
+  }
+  return view;
+}
+
+void OS::UnmapReadOnlySharedSection(const void* view) {
+  if (view) {
+    UnmapViewOfFile(view);
+  }
+}
+
+bool OS::IsMemoryCommitted(OS::Address address, size_t size) {
+  MEMORY_BASIC_INFORMATION mbi = {};
+  if (VirtualQuery(reinterpret_cast<LPCVOID>(address), &mbi, sizeof(mbi)) == 0) {
+    return false;
+  }
+  if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+    return false;
+  }
+  uintptr_t region_end =
+      reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+  return region_end >= address + size;
+}
 
 std::optional<OS::MemoryRange> OS::GetFirstFreeMemoryRangeWithin(
     OS::Address boundary_start, OS::Address boundary_end, size_t minimum_size,
