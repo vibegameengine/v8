@@ -320,6 +320,7 @@ class V8_EXPORT_PRIVATE IsolateGroup final {
       {0};
 
   bool process_wide_;
+  bool ro_prefix_mapped_shared_ = false;
 
   // Mutex used to synchronize adding and removing of isolates to this group. It
   // is also used to ensure that ReadOnlyArtifacts creation is only done once.

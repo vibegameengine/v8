@@ -168,8 +168,41 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
     TNode<IntPtrT> cell;
     TNode<IntPtrT> mask;
     GetMarkBit(object, &cell, &mask);
-    // Marked only requires checking a single bit here.
     return WordEqual(WordAnd(Load<IntPtrT>(cell), mask), IntPtrConstant(0));
+  }
+
+  TNode<BoolT> IsValueGray(TNode<IntPtrT> value) {
+    TVARIABLE(BoolT, result, Int32FalseConstant());
+    Label done(this);
+#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+    TNode<Word32T> object_as_word32 = TruncateIntPtrToInt32(value);
+    GotoIf(Uint32LessThan(object_as_word32,
+                          Int32Constant(kContiguousReadOnlyReservationSize)),
+           &done);
+#else
+    GotoIf(IsPageFlagSet(value, MemoryChunk::kIsInReadOnlyHeapMask), &done);
+#endif
+    TNode<IntPtrT> page = BasePageFromAddress(value);
+    TNode<IntPtrT> bitmap = UncheckedCast<IntPtrT>(
+        Load(MachineType::Pointer(), page,
+             IntPtrConstant(offsetof(MutablePage, gray_bitmap_))));
+    GotoIf(WordEqual(bitmap, IntPtrConstant(0)), &done);
+    int shift = MarkingBitmap::kBitsPerCellLog2 + kTaggedSizeLog2 -
+                MarkingBitmap::kBytesPerCellLog2;
+    TNode<WordT> cell_offset = WordAnd(
+        WordShr(value, IntPtrConstant(shift)),
+        IntPtrConstant((MemoryChunk::GetAlignmentMaskForAssembler() >> shift) &
+                       ~(MarkingBitmap::kBytesPerCell - 1)));
+    TNode<IntPtrT> cell = IntPtrAdd(bitmap, Signed(cell_offset));
+    TNode<WordT> bit_index = WordAnd(
+        WordShr(value, IntPtrConstant(kTaggedSizeLog2)),
+        IntPtrConstant((1 << MarkingBitmap::kBitsPerCellLog2) - 1));
+    TNode<WordT> mask = WordShl(IntPtrConstant(1), bit_index);
+    result =
+        WordNotEqual(WordAnd(Load<IntPtrT>(cell), mask), IntPtrConstant(0));
+    Goto(&done);
+    BIND(&done);
+    return result.value();
   }
 
   void InsertIntoRememberedSet(TNode<IntPtrT> object, TNode<IntPtrT> slot,
@@ -479,9 +512,12 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
     //   OnEvacuationCandidate(value) &&
     //   !SkipEvacuationCandidateRecording(value)
 
-    // 1) IsUnmarked(value) || ....
     GotoIf(IsUnmarked(value), true_label);
-    GotoIf(IsGrayMarking(), true_label);
+    Label check_evacuation(this);
+    GotoIfNot(IsGrayMarking(), &check_evacuation);
+    GotoIf(IsValueGray(value), true_label);
+    Goto(&check_evacuation);
+    BIND(&check_evacuation);
 
     // 2) OnEvacuationCandidate(value) &&
     //    !SkipEvacuationCandidateRecording(value)

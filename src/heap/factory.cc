@@ -4,6 +4,8 @@
 
 #include "src/heap/factory.h"
 
+#include "include/v8-vge.h"
+
 #include <algorithm>  // For copy
 #include <bit>
 #include <memory>     // For shared_ptr<>
@@ -1438,10 +1440,78 @@ Handle<String> Factory::NewProperSubString(DirectHandle<String> str,
   DCHECK_LE(begin, str->length());
   DCHECK_LE(end, str->length());
 
-  str = String::Flatten(isolate(), str);
-
   if (begin >= end) return empty_string();
   uint32_t length = end - begin;
+
+  {
+    uint32_t ext_offset = begin;
+    DirectHandle<String> base_str = str;
+    if (IsSlicedString(*base_str)) {
+      auto slice = Cast<SlicedString>(base_str);
+      base_str = direct_handle(slice->parent(), isolate());
+      ext_offset += slice->offset();
+    }
+    if (IsThinString(*base_str)) {
+      base_str = direct_handle(Cast<ThinString>(base_str)->actual(), isolate());
+    }
+    if (StringShape(*base_str).IsUncachedExternal()) {
+      if (base_str->IsOneByteRepresentation()) {
+        const auto* res = Cast<ExternalOneByteString>(*base_str)->resource();
+        if (res && length == 1) {
+          uint8_t ch = 0;
+          if (v8::vge::TryReadExternalOneByteSlice(res, ext_offset, 1, &ch)) {
+            return LookupSingleCharacterStringFromCode(ch);
+          }
+        } else if (res && length == 2) {
+          uint8_t ch[2] = {0, 0};
+          if (v8::vge::TryReadExternalOneByteSlice(res, ext_offset, 2, ch)) {
+            return MakeOrFindTwoCharacterString(ch[0], ch[1]);
+          }
+        } else if (res) {
+          MaybeHandle<SeqOneByteString> maybe_copy =
+              NewRawOneByteString(length);
+          Handle<SeqOneByteString> copy;
+          if (maybe_copy.ToHandle(&copy)) {
+            DisallowGarbageCollection no_gc;
+            const auto* res2 =
+                Cast<ExternalOneByteString>(*base_str)->resource();
+            if (res2 && v8::vge::TryReadExternalOneByteSlice(
+                            res2, ext_offset, length, copy->GetChars(no_gc))) {
+              return copy;
+            }
+          }
+        }
+      } else {
+        const auto* res = Cast<ExternalTwoByteString>(*base_str)->resource();
+        if (res && length == 1) {
+          uint16_t ch = 0;
+          if (v8::vge::TryReadExternalTwoByteSlice(res, ext_offset, 1, &ch)) {
+            return LookupSingleCharacterStringFromCode(ch);
+          }
+        } else if (res && length == 2) {
+          uint16_t ch[2] = {0, 0};
+          if (v8::vge::TryReadExternalTwoByteSlice(res, ext_offset, 2, ch)) {
+            return MakeOrFindTwoCharacterString(ch[0], ch[1]);
+          }
+        } else if (res) {
+          MaybeHandle<SeqTwoByteString> maybe_copy =
+              NewRawTwoByteString(length);
+          Handle<SeqTwoByteString> copy;
+          if (maybe_copy.ToHandle(&copy)) {
+            DisallowGarbageCollection no_gc;
+            const auto* res2 =
+                Cast<ExternalTwoByteString>(*base_str)->resource();
+            if (res2 && v8::vge::TryReadExternalTwoByteSlice(
+                            res2, ext_offset, length, copy->GetChars(no_gc))) {
+              return copy;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  str = String::Flatten(isolate(), str);
 
   if (length == 1) {
     return LookupSingleCharacterStringFromCode(str->Get(begin));

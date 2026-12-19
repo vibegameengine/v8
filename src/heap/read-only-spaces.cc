@@ -36,6 +36,13 @@ ReadOnlyArtifacts::~ReadOnlyArtifacts() {
   // SharedReadOnlySpace is aware that it doesn't actually own the pages.
   shared_read_only_space_->TearDown(nullptr);
 
+  if (imported_shared_mapping_) {
+    for (ReadOnlyPage* metadata : pages_) {
+      delete metadata;
+    }
+    return;
+  }
+
   for (ReadOnlyPage* metadata : pages_) {
     void* chunk_address = reinterpret_cast<void*>(metadata->ChunkAddress());
     size_t size =

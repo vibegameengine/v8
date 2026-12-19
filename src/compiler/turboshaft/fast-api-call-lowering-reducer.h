@@ -247,23 +247,51 @@ class FastApiCallLoweringReducer : public Next {
           return result;
         }
         case CTypeInfo::Type::kSeqOneByteString: {
-          // Check that the value is a HeapObject.
           GOTO_IF(__ ObjectIsSmi(argument), handle_error);
-          V<HeapObject> argument_obj = V<HeapObject>::Cast(argument);
+          Variable str_var = __ NewVariable(RegisterRepresentation::Tagged());
+          __ SetVariable(str_var, argument);
 
+          V<Map> init_map = __ LoadMapField(V<HeapObject>::Cast(argument));
+          V<Word32> init_type = __ LoadInstanceTypeField(init_map);
+          V<Word32> init_enc = __ Word32BitwiseAnd(
+              init_type,
+              kIsNotStringMask | kStringRepresentationAndEncodingMask);
+          IF (UNLIKELY(__ Word32Equal(
+                  init_enc, kThinStringTag | kOneByteStringTag))) {
+            V<HeapObject> actual = __ template LoadField<HeapObject>(
+                V<HeapObject>::Cast(argument),
+                AccessBuilder::ForThinStringActual());
+            __ SetVariable(str_var, actual);
+          }
+
+          V<HeapObject> argument_obj =
+              V<HeapObject>::Cast(__ GetVariable(str_var));
           V<Map> map = __ LoadMapField(argument_obj);
           V<Word32> instance_type = __ LoadInstanceTypeField(map);
-
           V<Word32> encoding = __ Word32BitwiseAnd(
               instance_type,
               kIsNotStringMask | kStringRepresentationAndEncodingMask);
-          GOTO_IF_NOT(__ Word32Equal(encoding, kSeqOneByteStringTag),
-                      handle_error);
 
+          Label<WordPtr> have_ptr(this);
+          IF (LIKELY(__ Word32Equal(encoding, kSeqOneByteStringTag))) {
+            GOTO(have_ptr,
+                 __ GetElementStartPointer(
+                     argument_obj,
+                     AccessBuilder::ForSeqOneByteStringCharacter()));
+          } ELSE {
+            GOTO_IF_NOT(__ Word32Equal(encoding, kExternalOneByteStringTag),
+                        handle_error);
+            GOTO_IF(__ Word32BitwiseAnd(instance_type,
+                                        kUncachedExternalStringMask),
+                    handle_error);
+            GOTO(have_ptr, __ template LoadField<WordPtr>(
+                               argument_obj,
+                               AccessBuilder::ForExternalStringResourceData()));
+          }
+
+          BIND(have_ptr, data_ptr);
           V<WordPtr> length_in_bytes = __ template LoadField<WordPtr>(
               argument_obj, AccessBuilder::ForStringLength());
-          V<WordPtr> data_ptr = __ GetElementStartPointer(
-              argument_obj, AccessBuilder::ForSeqOneByteStringCharacter());
 
           constexpr int kAlign = alignof(FastOneByteString);
           constexpr int kSize = sizeof(FastOneByteString);

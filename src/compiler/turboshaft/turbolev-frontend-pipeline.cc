@@ -442,6 +442,10 @@ std::optional<maglev::Graph*> TurbolevFrontendPipeline::Run() {
   if (v8_flags.maglev_truncation && graph_->may_have_truncation()) {
     RUN_MAYBE_ABORT(TruncationPhase);
   }
+  if (v8_flags.turbolev_escape_analysis) {
+    RUN_MAYBE_ABORT(EscapeAnalysisPhase);
+    RUN_MAYBE_ABORT(PostOptimizerPhase, nullptr);
+  }
   if (v8_flags.turbolev_untagged_phis) {
     RUN_MAYBE_ABORT(PrePhiUntaggingPhase);
     RUN_MAYBE_ABORT(PhiUntaggingPhase);
@@ -450,14 +454,6 @@ std::optional<maglev::Graph*> TurbolevFrontendPipeline::Run() {
     maglev::NodeRanges ranges(graph_);
     RUN_MAYBE_ABORT(RangeAnalysisPhase, ranges);
     RUN_MAYBE_ABORT(PostOptimizerPhase, &ranges);
-  }
-  if (v8_flags.turbolev_escape_analysis) {
-    // TODO(dmercadier): it would make sense to run this before Phi untagging so
-    // that Phi untagging can untag the Phis created by Escape Analysis.
-    RUN_MAYBE_ABORT(EscapeAnalysisPhase);
-    // TODO(dmercadier): can we run this PostOptimizerPhase as part of the
-    // Elider phase of escape analysis?
-    RUN_MAYBE_ABORT(PostOptimizerPhase, nullptr);
   }
   RUN_MAYBE_ABORT(PostHocPhase);
   RUN_MAYBE_ABORT(DeadNodeSweepingPhase);

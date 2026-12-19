@@ -63,6 +63,14 @@ MemoryChunk::MemoryChunk(MainThreadFlags flags, BasePage* metadata)
 }
 
 #ifdef V8_ENABLE_SANDBOX
+void MemoryChunk::RegisterMetadataPointer(BasePage* metadata,
+                                          Isolate* isolate) {
+  uint32_t metadata_index = MetadataTableIndex(metadata->ChunkAddress());
+  IsolateGroup::BasePageTableEntry* metadata_pointer_table =
+      MetadataTableAddress();
+  metadata_pointer_table[metadata_index].SetMetadata(metadata, isolate);
+}
+
 // static
 void MemoryChunk::ClearMetadataPointer(BasePage* metadata) {
   uint32_t metadata_index = MetadataTableIndex(metadata->ChunkAddress());

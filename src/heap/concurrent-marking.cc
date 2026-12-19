@@ -173,6 +173,11 @@ class ConcurrentMarkingVisitor final
   V8_INLINE void AddStrongReferenceForReferenceSummarizer(
       Tagged<HeapObject> host, Tagged<HeapObject> obj) {
     if (V8_UNLIKELY(gray_edges_ != nullptr)) {
+      if (HeapLayout::InReadOnlySpace(obj)) return;
+      if (marking_state()->IsMarked(obj) &&
+          !GrayBits::IsGray(heap_->isolate(), obj)) {
+        return;
+      }
       gray_edges_->push_back({host.ptr(), obj.ptr()});
     }
   }
@@ -802,7 +807,9 @@ void ConcurrentMarking::TryScheduleJob(GarbageCollector garbage_collector,
 }
 
 bool ConcurrentMarking::IsWorkLeft() const {
-  DCHECK(garbage_collector_.has_value());
+  if (!garbage_collector_.has_value()) {
+    return false;
+  }
   if (garbage_collector_ == GarbageCollector::MARK_COMPACTOR) {
     return !marking_worklists_->IsEmpty() ||
            !weak_objects_->current_ephemerons.IsEmpty();

@@ -281,6 +281,7 @@ class V8_EXPORT_PRIVATE MemoryChunk final {
 #endif
 
 #ifdef V8_ENABLE_SANDBOX
+  static void RegisterMetadataPointer(BasePage* metadata, Isolate* isolate);
   static void ClearMetadataPointer(BasePage* metadata);
 
   // Flags are stored in the page header and are not safe to rely on for sandbox

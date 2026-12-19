@@ -22,6 +22,7 @@
 #include "src/compiler/access-builder.h"
 #include "src/compiler/bytecode-analysis.h"
 #include "src/compiler/bytecode-liveness-map.h"
+#include "src/compiler/fast-api-calls.h"
 #include "src/compiler/frame-states.h"
 #include "src/compiler/globals.h"
 #include "src/compiler/js-call-reducer.h"
@@ -1648,10 +1649,56 @@ class GraphBuildingNodeProcessor {
       UNIMPLEMENTED();
     }
 
-    V<Object> target =
-        __ HeapConstant(node->function_template_info().AsHeapObject().object());
+    compiler::FunctionTemplateInfoRef fti = node->function_template_info();
+    compiler::OptionalObjectRef maybe_callback_data =
+        fti.callback_data(broker_);
+    compiler::FastApiCallFunction c_function =
+        maybe_callback_data.has_value()
+            ? compiler::fast_api_call::GetFastApiCallTarget(
+                  broker_, fti, node->num_args())
+            : compiler::FastApiCallFunction{};
 
-    ApiFunction function(node->function_template_info().callback(broker_));
+    auto can_lower_fast_api = [&]() -> bool {
+      if (!c_function.address || !c_function.signature) return false;
+      const CFunctionInfo* sig = c_function.signature;
+      int c_argc = static_cast<int>(sig->ArgumentCount());
+      if (c_argc < 1) return false;
+      if (sig->ArgumentInfo(0).GetType() != CTypeInfo::Type::kV8Value) {
+        return false;
+      }
+      for (int i = 1; i < c_argc; ++i) {
+        CTypeInfo arg_info = sig->ArgumentInfo(i);
+        if (static_cast<uint8_t>(arg_info.GetFlags()) != 0) return false;
+        switch (arg_info.GetType()) {
+          case CTypeInfo::Type::kV8Value:
+          case CTypeInfo::Type::kSeqOneByteString:
+          case CTypeInfo::Type::kPointer:
+          case CTypeInfo::Type::kBool:
+          case CTypeInfo::Type::kInt32:
+          case CTypeInfo::Type::kUint32:
+          case CTypeInfo::Type::kFloat32:
+          case CTypeInfo::Type::kFloat64:
+            break;
+          default:
+            return false;
+        }
+      }
+      switch (sig->ReturnInfo().GetType()) {
+        case CTypeInfo::Type::kVoid:
+        case CTypeInfo::Type::kBool:
+        case CTypeInfo::Type::kInt32:
+        case CTypeInfo::Type::kUint32:
+        case CTypeInfo::Type::kFloat32:
+        case CTypeInfo::Type::kFloat64:
+          return true;
+        default:
+          return false;
+      }
+    };
+
+    V<Object> target = __ HeapConstant(fti.AsHeapObject().object());
+
+    ApiFunction function(fti.callback(broker_));
     ExternalReference function_ref = ExternalReference::Create(
         &function, ExternalReference::DIRECT_API_CALL);
 
@@ -1659,7 +1706,8 @@ class GraphBuildingNodeProcessor {
     arguments.push_back(__ ExternalConstant(function_ref));
     arguments.push_back(__ Word32Constant(node->num_args()));
     arguments.push_back(target);
-    arguments.push_back(Map(node->ReceiverInput()));
+    V<Object> receiver = Map(node->ReceiverInput());
+    arguments.push_back(receiver);
     for (maglev::Input arg : node->args()) {
       arguments.push_back(Map(arg));
     }
@@ -1671,14 +1719,183 @@ class GraphBuildingNodeProcessor {
         builtin = Builtin::kCallApiCallbackOptimizedNoProfiling;
         break;
       case maglev::CallKnownApiFunction::Mode::kNoProfilingInlined:
-        // Handled earlier when checking `node->inline_builtin()`.
         UNREACHABLE();
       case maglev::CallKnownApiFunction::Mode::kGeneric:
         builtin = Builtin::kCallApiCallbackOptimized;
         break;
     }
 
-    int stack_arg_count = node->num_args() + /* implicit receiver */ 1;
+    int stack_arg_count = node->num_args() + 1;
+    if (can_lower_fast_api()) {
+      const CFunctionInfo* sig = c_function.signature;
+      int c_argc = static_cast<int>(sig->ArgumentCount());
+      Label<> fallback(this);
+      Label<Object> done(this);
+      base::SmallVector<OpIndex, 16> fast_args;
+      fast_args.push_back(receiver);
+      V<Object> undef_val =
+          __ HeapConstant(isolate_->factory()->undefined_value());
+      V<Object> true_val = __ HeapConstant(isolate_->factory()->true_value());
+      V<Object> false_val = __ HeapConstant(isolate_->factory()->false_value());
+      for (int i = 1; i < c_argc; ++i) {
+        int js_idx = i - 1;
+        V<Object> js_arg = js_idx < node->num_args()
+                               ? V<Object>::Cast(Map(node->args()[js_idx]))
+                               : undef_val;
+        CTypeInfo::Type arg_t = sig->ArgumentInfo(i).GetType();
+        switch (arg_t) {
+          case CTypeInfo::Type::kV8Value:
+          case CTypeInfo::Type::kSeqOneByteString:
+          case CTypeInfo::Type::kPointer:
+            fast_args.push_back(js_arg);
+            break;
+          case CTypeInfo::Type::kBool: {
+            Label<Word32> bool_done(this);
+            IF (__ TaggedEqual(js_arg, true_val)) {
+              GOTO(bool_done, __ Word32Constant(1));
+            } ELSE {
+              IF (__ TaggedEqual(js_arg, false_val)) {
+                GOTO(bool_done, __ Word32Constant(0));
+              } ELSE {
+                GOTO(fallback);
+              }
+            }
+            BIND(bool_done, bval);
+            fast_args.push_back(bval);
+            break;
+          }
+          case CTypeInfo::Type::kInt32: {
+            Label<Word32> i32_done(this);
+            IF (LIKELY(__ ObjectIsSmi(js_arg))) {
+              GOTO(i32_done, __ UntagSmi(V<Smi>::Cast(js_arg)));
+            } ELSE {
+              GOTO_IF_NOT(__ ObjectIsNumber(js_arg), fallback);
+              V<Float64> f64 = V<Float64>::Cast(__ ConvertJSPrimitiveToUntagged(
+                  V<Number>::Cast(js_arg),
+                  ConvertJSPrimitiveToUntaggedOp::UntaggedKind::kFloat64,
+                  ConvertJSPrimitiveToUntaggedOp::InputAssumptions::
+                      kNumberOrOddball));
+              V<Tuple<Word32, Word32>> trunc =
+                  __ TryTruncateFloat64ToInt32(f64);
+              GOTO_IF_NOT(__ Word32Equal(__ template Projection<1>(trunc),
+                                         TryChangeOp::kSuccessValue),
+                          fallback);
+              GOTO(i32_done, __ template Projection<0>(trunc));
+            }
+            BIND(i32_done, ival);
+            fast_args.push_back(ival);
+            break;
+          }
+          case CTypeInfo::Type::kUint32: {
+            Label<Word32> u32_done(this);
+            IF (LIKELY(__ ObjectIsSmi(js_arg))) {
+              V<Word32> s = __ UntagSmi(V<Smi>::Cast(js_arg));
+              GOTO_IF(__ Int32LessThan(s, 0), fallback);
+              GOTO(u32_done, s);
+            } ELSE {
+              GOTO_IF_NOT(__ ObjectIsNumber(js_arg), fallback);
+              V<Float64> f64 = V<Float64>::Cast(__ ConvertJSPrimitiveToUntagged(
+                  V<Number>::Cast(js_arg),
+                  ConvertJSPrimitiveToUntaggedOp::UntaggedKind::kFloat64,
+                  ConvertJSPrimitiveToUntaggedOp::InputAssumptions::
+                      kNumberOrOddball));
+              V<Tuple<Word32, Word32>> trunc =
+                  __ TryTruncateFloat64ToUint32(f64);
+              GOTO_IF_NOT(__ Word32Equal(__ template Projection<1>(trunc),
+                                         TryChangeOp::kSuccessValue),
+                          fallback);
+              GOTO(u32_done, __ template Projection<0>(trunc));
+            }
+            BIND(u32_done, uval);
+            fast_args.push_back(uval);
+            break;
+          }
+          case CTypeInfo::Type::kFloat32:
+          case CTypeInfo::Type::kFloat64: {
+            GOTO_IF_NOT(LIKELY(__ ObjectIsNumber(js_arg)), fallback);
+            V<Float64> f64 = V<Float64>::Cast(__ ConvertJSPrimitiveToUntagged(
+                V<Number>::Cast(js_arg),
+                ConvertJSPrimitiveToUntaggedOp::UntaggedKind::kFloat64,
+                ConvertJSPrimitiveToUntaggedOp::InputAssumptions::
+                    kNumberOrOddball));
+            fast_args.push_back(f64);
+            break;
+          }
+          default:
+            UNREACHABLE();
+        }
+      }
+
+      V<Object> data_arg =
+          maybe_callback_data.value().IsSmi()
+              ? V<Object>(__ SmiConstant(
+                    Smi::FromInt(maybe_callback_data.value().AsSmi())))
+              : V<Object>(__ HeapConstant(
+                    maybe_callback_data.value().AsHeapObject().object()));
+
+      const FastApiCallParameters* params =
+          FastApiCallParameters::Create(c_function, __ graph_zone());
+      CTypeInfo ret_info = sig->ReturnInfo();
+      const base::Vector<RegisterRepresentation> out_reps =
+          __ graph_zone()->template AllocateVector<RegisterRepresentation>(2);
+      out_reps[0] = RegisterRepresentation::Word32();
+      out_reps[1] = RegisterRepresentation::FromCTypeInfo(
+          ret_info, sig->GetInt64Representation());
+
+      V<Tuple<Word32, Any>> fast_res;
+      {
+        ThrowingScope throwing_scope(this, node);
+        fast_res = __ FastApiCall(frame_state, data_arg, native_context(),
+                                  base::VectorOf(fast_args), params, out_reps);
+      }
+      V<Word32> res_state = __ template Projection<0>(fast_res);
+      V<Any> res_val = __ template Projection<1>(fast_res, out_reps[1]);
+      GOTO_IF(UNLIKELY(__ Word32Equal(res_state, FastApiCallOp::kFailureValue)),
+              fallback);
+
+      switch (ret_info.GetType()) {
+        case CTypeInfo::Type::kVoid:
+          GOTO(done, undef_val);
+          break;
+        case CTypeInfo::Type::kBool:
+          IF (V<Word32>::Cast(res_val)) {
+            GOTO(done, true_val);
+          } ELSE {
+            GOTO(done, false_val);
+          }
+          break;
+        case CTypeInfo::Type::kInt32:
+          GOTO(done, __ ConvertInt32ToNumber(V<Word32>::Cast(res_val)));
+          break;
+        case CTypeInfo::Type::kUint32:
+          GOTO(done, __ ConvertUint32ToNumber(V<Word32>::Cast(res_val)));
+          break;
+        case CTypeInfo::Type::kFloat32:
+          GOTO(done,
+               Float64ToTagged(__ ChangeFloat32ToFloat64(V<Float32>::Cast(res_val)),
+                               maglev::NumberConversionMode::kCanonicalizeSmi));
+          break;
+        case CTypeInfo::Type::kFloat64:
+          GOTO(done,
+               Float64ToTagged(V<Float64>::Cast(res_val),
+                               maglev::NumberConversionMode::kCanonicalizeSmi));
+          break;
+        default:
+          UNREACHABLE();
+      }
+
+      if (BIND(fallback)) {
+        V<Object> slow_res = GenerateBuiltinCall<Object>(
+            node, builtin, frame_state, base::VectorOf(arguments),
+            stack_arg_count);
+        GOTO(done, slow_res);
+      }
+
+      BIND(done, final_res);
+      SetMap(node, final_res);
+      return maglev::ProcessResult::kContinue;
+    }
+
     GENERATE_AND_MAP_BUILTIN_CALL(node, builtin, frame_state,
                                   base::VectorOf(arguments), stack_arg_count);
 

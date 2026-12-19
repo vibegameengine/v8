@@ -626,6 +626,10 @@ class V8_EXPORT_PRIVATE BackgroundCompileTask {
   bool FinalizeFunction(Isolate* isolate, Compiler::ClearExceptionFlag flag);
 
   UnoptimizedCompileFlags flags() const { return flags_; }
+  bool has_error() const { return outer_function_sfi_.is_null(); }
+  void set_stack_size_kb(int kb) {
+    if (kb > 0) stack_size_ = kb;
+  }
 
  private:
   void ReportStatistics(Isolate* isolate);

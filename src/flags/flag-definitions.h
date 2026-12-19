@@ -2809,12 +2809,12 @@ DEFINE_BOOL(compact_with_stack, true,
             "Perform compaction when finalizing a full GC with stack")
 DEFINE_INT(compaction_max_evacuated_bytes_mb, 4,
            "Max evacuated bytes during compaction")
-DEFINE_INT(compaction_max_evacuated_bytes_mb_for_reduce_memory, 12,
+DEFINE_INT(compaction_max_evacuated_bytes_mb_for_reduce_memory, 48,
            "Max evacuated bytes during compaction for reduce memory GCs")
-DEFINE_INT(compaction_max_evacuated_bytes_mb_for_optimize_memory, 6,
+DEFINE_INT(compaction_max_evacuated_bytes_mb_for_optimize_memory, 12,
            "Max evacuated bytes during compaction for GCs when "
            "ShouldOptimizeForMemoryUsage() = true")
-DEFINE_INT(compaction_target_fragmentation_percent_for_reduce_memory, 20,
+DEFINE_INT(compaction_target_fragmentation_percent_for_reduce_memory, 15,
            "Target fragmentation % during compaction for reduce memory GCs")
 DEFINE_INT(compaction_target_fragmentation_percent_for_optimize_memory, 20,
            "Target fragmentation % during compaction for GCs when "
@@ -2860,9 +2860,9 @@ DEFINE_BOOL(
     "Share memory on Isolate teardown using other Isolate's task runners")
 DEFINE_BOOL(memory_pool_release_on_malloc_failures, false,
             "discard the memory pool on malloc retries")
-DEFINE_SIZE_T(memory_pool_timeout, 8, "Release pooled pages after X seconds.")
+DEFINE_SIZE_T(memory_pool_timeout, 2, "Release pooled pages after X seconds.")
 DEFINE_BOOL(large_page_pool, true, "Add large pages to the page pool")
-DEFINE_SIZE_T(max_large_page_pool_size, 32,
+DEFINE_SIZE_T(max_large_page_pool_size, 8,
               "Maximum size of pooled large pages in MB.")
 DEFINE_BOOL(managed_zone_memory, false,
             "Manage zone memory in V8 instead of using malloc().")

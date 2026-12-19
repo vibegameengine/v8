@@ -215,7 +215,46 @@ bool CodeRange::InitReservation(v8::PageAllocator* page_allocator,
                                 COMPRESS_POINTERS_IN_SHARED_CAGE_BOOL &&
                                 v8_flags.better_code_range_allocation;
 
-  if (kShouldTryHarder) {
+#if defined(V8_OS_WIN)
+  {
+    const base::AddressRegion short_call_region =
+        Isolate::GetShortBuiltinsCallRegion();
+    const base::AddressRegion regions_to_try[2] = {preferred_region,
+                                                   short_call_region};
+    const size_t sizes_to_try[3] = {
+        requested, std::max(kMinimumCodeRangeSize, std::min(requested, size_t{256} * MB)),
+        std::max(kMinimumCodeRangeSize, std::min(requested, size_t{128} * MB))};
+    const base::OS::MemoryPermission os_perm =
+        v8_flags.jitless ? base::OS::MemoryPermission::kNoAccess
+                         : base::OS::MemoryPermission::kNoAccessWillJitLater;
+    const size_t align =
+        params.base_alignment == VirtualMemoryCage::ReservationParams::kAnyBaseAlignment
+            ? kPageSize
+            : std::max(params.base_alignment, kPageSize);
+    for (const auto& reg : regions_to_try) {
+      if (IsReserved() || reg.is_empty()) continue;
+      for (size_t cand_size : sizes_to_try) {
+        cand_size = RoundUp(cand_size, allocate_page_size);
+        if (reg.size() < cand_size) continue;
+        void* addr = base::OS::AllocateWithinRange(reg.begin(), reg.end(),
+                                                   cand_size, align, os_perm);
+        if (addr != nullptr) {
+          VirtualMemoryCage::ReservationParams near_params = params;
+          near_params.reservation_size = cand_size;
+          if (VirtualMemoryCage::InitReservation(
+                  near_params,
+                  base::AddressRegion(reinterpret_cast<Address>(addr),
+                                      cand_size))) {
+            break;
+          }
+          (void)params.page_allocator->FreePages(addr, cand_size);
+        }
+      }
+    }
+  }
+#endif
+
+  if (!IsReserved() && kShouldTryHarder) {
     // TODO(v8:11880): consider using base::OS::GetFirstFreeMemoryRangeWithin()
     // to avoid attempts that's going to fail anyway.
 

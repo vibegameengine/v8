@@ -4,8 +4,11 @@
 
 #include "src/api/api.h"
 
-#include <algorithm>  // For min
-#include <cmath>      // For isnan.
+#include <algorithm>
+#include <cmath>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 #include <limits>
 #include <optional>
 #include <span>
@@ -5558,6 +5561,118 @@ void vge::MarkAsPrototype(Local<Object> object) {
   i::JSObject::OptimizeAsPrototype(i::Cast<i::JSObject>(self));
 }
 
+MaybeLocal<String> vge::NewStringFromUtf16Compress(Isolate* v8_isolate,
+                                                   const uint16_t* chars,
+                                                   uint32_t length) {
+  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
+  if (length == 0) {
+    return Utils::ToLocal(i_isolate->factory()->empty_string());
+  }
+  EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
+  if (length > i::String::kMaxLength) {
+    return MaybeLocal<String>();
+  }
+  if (length <= 262144) {
+    i::DirectHandle<i::SeqOneByteString> one_byte;
+    if (!i_isolate->factory()
+             ->NewRawOneByteString(static_cast<int>(length))
+             .ToHandle(&one_byte)) {
+      return MaybeLocal<String>();
+    }
+    i::DisallowGarbageCollection no_gc;
+    uint8_t* dst = one_byte->GetChars(no_gc);
+    uint32_t i = 0;
+    bool latin1 = true;
+#if defined(__SSE2__) || defined(_M_X64)
+    const __m128i hi_mask = _mm_set1_epi16(static_cast<short>(0xFF00));
+    while (i + 16 <= length) {
+      __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(chars + i));
+      __m128i v1 =
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(chars + i + 8));
+      __m128i or_v = _mm_or_si128(v0, v1);
+      if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_and_si128(or_v, hi_mask),
+                                            _mm_setzero_si128())) != 0xFFFF) {
+        latin1 = false;
+        break;
+      }
+      __m128i packed = _mm_packus_epi16(v0, v1);
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), packed);
+      i += 16;
+    }
+#endif
+    if (latin1) {
+      while (i < length) {
+        uint16_t c = chars[i];
+        if (c > 0xFF) {
+          latin1 = false;
+          break;
+        }
+        dst[i] = static_cast<uint8_t>(c);
+        ++i;
+      }
+    }
+    if (latin1) {
+      return Utils::ToLocal(i::Cast<i::String>(one_byte));
+    }
+  }
+  i::DirectHandle<i::String> two_byte;
+  if (!i_isolate->factory()
+           ->NewStringFromTwoByte(::v8::base::Vector<const ::v8::base::uc16>(
+               reinterpret_cast<const ::v8::base::uc16*>(chars), length))
+           .ToHandle(&two_byte)) {
+    return MaybeLocal<String>();
+  }
+  return Utils::ToLocal(two_byte);
+}
+
+bool vge::TryGetFlatOneByteSpan(Local<String> string, const uint8_t** out_data,
+                                uint32_t* out_length) {
+  i::DisallowGarbageCollection no_gc;
+  i::Tagged<i::String> s = *Utils::OpenDirectHandle(*string);
+  if (i::IsThinString(s)) {
+    s = i::Cast<i::ThinString>(s)->actual();
+  }
+  if (i::IsSeqOneByteString(s)) {
+    auto seq = i::Cast<i::SeqOneByteString>(s);
+    *out_data = seq->GetChars(no_gc);
+    *out_length = seq->length();
+    return true;
+  }
+  if (i::IsExternalOneByteString(s)) {
+    auto ext = i::Cast<i::ExternalOneByteString>(s);
+    if (!ext->is_uncached()) {
+      *out_data = reinterpret_cast<const uint8_t*>(ext->GetChars());
+      *out_length = ext->length();
+      return true;
+    }
+  }
+  return false;
+}
+
+Local<Object> vge::CloneAndWrap(Isolate* v8_isolate, Local<Object> boilerplate,
+                                void* wrappable, CppHeapPointerTag tag) {
+  auto self = i::Cast<i::JSObject>(Utils::OpenDirectHandle(*boilerplate));
+  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
+  EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
+  i::Tagged<i::Map> map = self->map();
+  i::Tagged<i::FixedArray> empty_arr =
+      i::ReadOnlyRoots(i_isolate).empty_fixed_array();
+  i::DirectHandle<i::JSObject> result;
+  if (!map->is_dictionary_map() && map->NumberOfOwnDescriptors() == 0 &&
+      self->raw_properties_or_hash() == empty_arr &&
+      self->elements() == empty_arr) {
+    result = i_isolate->factory()->NewJSObjectFromMap(
+        i::direct_handle(map, i_isolate), i::AllocationType::kYoung,
+        i::MaybeDirectHandle<i::AllocationSite>(),
+        i::NewJSObjectType::kMaybeEmbedderFieldsAndApiWrapper);
+  } else {
+    result = i_isolate->factory()->CopyJSObject(self);
+  }
+  i::CppHeapObjectWrapper(*result).SetCppHeapWrappable(i_isolate, wrappable,
+                                                       tag);
+  return Utils::ToLocal(result);
+}
+
 namespace {
 
 Local<Data> HostDefinedOptionsOfScript(
@@ -5612,6 +5727,154 @@ Local<Data> vge::ScriptHostDefinedOptions(Local<UnboundScript> script) {
 
 Local<Data> vge::ScriptHostDefinedOptions(Local<UnboundModuleScript> script) {
   return HostDefinedOptionsOfScript(Utils::OpenDirectHandle(*script));
+}
+
+void vge::RunStreamedScriptTask(Isolate* isolate,
+                                ScriptCompiler::StreamedSource* source,
+                                size_t stack_quota_bytes) {
+  if (!isolate || !source || !source->impl() || !source->impl()->task) {
+    return;
+  }
+  auto* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
+  i::BackgroundCompileTask* task = source->impl()->task.get();
+  if (stack_quota_bytes > 0) {
+    int kb = static_cast<int>(
+        std::min<size_t>(stack_quota_bytes / 1024, 64 * 1024));
+    if (kb >= 64) {
+      task->set_stack_size_kb(kb);
+    }
+  }
+  if (i::ThreadId::Current() == i_isolate->thread_id()) {
+    task->RunOnMainThread(i_isolate);
+  } else {
+    task->Run();
+  }
+}
+
+bool vge::StreamedScriptHasError(
+    const ScriptCompiler::StreamedSource* source) {
+  return !source || !source->impl() || !source->impl()->task ||
+         source->impl()->task->has_error();
+}
+
+namespace {
+
+std::atomic<vge::ExternalOneByteSliceReader> g_vge_one_byte_slice_reader{
+    nullptr};
+std::atomic<vge::ExternalTwoByteSliceReader> g_vge_two_byte_slice_reader{
+    nullptr};
+
+}
+
+void vge::SetExternalSourceSliceReaders(
+    ExternalOneByteSliceReader one_byte_reader,
+    ExternalTwoByteSliceReader two_byte_reader) {
+  g_vge_one_byte_slice_reader.store(one_byte_reader, std::memory_order_release);
+  g_vge_two_byte_slice_reader.store(two_byte_reader, std::memory_order_release);
+}
+
+bool vge::TryReadExternalOneByteSlice(
+    const String::ExternalOneByteStringResource* resource, size_t offset,
+    size_t length, uint8_t* dst) {
+  auto fn = g_vge_one_byte_slice_reader.load(std::memory_order_acquire);
+  return fn && resource && fn(resource, offset, length, dst);
+}
+
+bool vge::TryReadExternalTwoByteSlice(
+    const String::ExternalStringResource* resource, size_t offset,
+    size_t length, uint16_t* dst) {
+  auto fn = g_vge_two_byte_slice_reader.load(std::memory_order_acquire);
+  return fn && resource && fn(resource, offset, length, dst);
+}
+
+void* vge::CreateSharedReadOnlySnapshotSection(
+    Isolate* v8_isolate, const StartupData* snapshot_blob) {
+  auto* i_isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
+  const void* snap_ptr = snapshot_blob ? snapshot_blob->data : nullptr;
+  const size_t snap_sz =
+      (snapshot_blob && snapshot_blob->raw_size > 0)
+          ? static_cast<size_t>(snapshot_blob->raw_size)
+          : 0;
+  return i::ReadOnlyHeap::ExportSharedSection(i_isolate, snap_ptr, snap_sz);
+}
+
+bool vge::ImportSharedReadOnlySnapshotSection(void* section_handle,
+                                              StartupData* out_snapshot_blob) {
+  const char* data = nullptr;
+  int raw_size = 0;
+  if (!i::ReadOnlyHeap::ImportSharedSection(section_handle, &data, &raw_size)) {
+    return false;
+  }
+  if (out_snapshot_blob) {
+    out_snapshot_blob->data = data;
+    out_snapshot_blob->raw_size = raw_size;
+  }
+  return true;
+}
+
+vge::SharedMemoryStats vge::GetSharedMemoryStats(Isolate* v8_isolate) {
+  vge::SharedMemoryStats stats;
+  auto* i_isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
+  if (!i_isolate) return stats;
+  if (i::CodeRange* cr = i_isolate->isolate_group()->GetCodeRange()) {
+    stats.code_range_base = cr->base();
+    stats.code_range_size = cr->size();
+  }
+  stats.embedded_blob_code =
+      reinterpret_cast<uintptr_t>(i_isolate->embedded_blob_code());
+  stats.embedded_blob_code_size = i_isolate->embedded_blob_code_size();
+  stats.embedded_blob_in_shared_image =
+      i_isolate->embedded_blob_code() != nullptr &&
+      i::Isolate::CurrentEmbeddedBlobIsBinaryEmbedded() &&
+      (!i_isolate->isolate_group()->GetCodeRange() ||
+       i_isolate->isolate_group()->GetCodeRange()->embedded_blob_code_copy() ==
+           nullptr);
+  stats.cage_base = i_isolate->cage_base();
+  size_t mapped_ro = 0;
+  stats.ro_space_mapped_shared =
+      i::ReadOnlyHeap::IsCurrentGroupMappedShared(i_isolate, &mapped_ro);
+  if (i::ReadOnlyArtifacts* artifacts =
+          i_isolate->isolate_group()->read_only_artifacts()) {
+    if (!artifacts->pages().empty()) {
+      stats.ro_space_base = artifacts->pages().front()->ChunkAddress();
+      size_t end_off = 0;
+      for (i::ReadOnlyPage* p : artifacts->pages()) {
+        size_t e = (p->ChunkAddress() - stats.cage_base) + p->size();
+        if (e > end_off) end_off = e;
+      }
+      stats.ro_space_bytes = mapped_ro ? mapped_ro : end_off;
+    }
+  }
+  return stats;
+}
+
+MaybeLocal<UnboundScript> vge::CompileStreamedUnboundScript(
+    Isolate* v8_isolate, ScriptCompiler::StreamedSource* v8_source,
+    Local<String> full_source_string, const ScriptOrigin& origin) {
+  auto* i_isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
+  Local<Context> current_context = v8_isolate->GetCurrentContext();
+  if (!current_context.IsEmpty()) {
+    EnterV8NoScriptScope<InternalEscapableScope> api_scope{
+        i_isolate, current_context, RCCId::kAPI_ScriptCompiler_CompileUnbound};
+    i::DirectHandle<i::SharedFunctionInfo> sfi;
+    if (!CompileStreamedSource(i_isolate, v8_source, full_source_string, origin)
+             .ToHandle(&sfi)) {
+      i_isolate->ReportPendingMessages();
+      return {};
+    }
+    return api_scope.Escape(ToApiHandle<UnboundScript>(sfi));
+  }
+  EnterV8NoScriptScope<InternalEscapableScope> api_scope{
+      i_isolate, RCCId::kAPI_ScriptCompiler_CompileUnbound};
+  i::DirectHandle<i::SharedFunctionInfo> sfi;
+  if (!CompileStreamedSource(i_isolate, v8_source, full_source_string, origin)
+           .ToHandle(&sfi)) {
+    if (!i_isolate->context().is_null()) {
+      i_isolate->ReportPendingMessages();
+    }
+    return {};
+  }
+  return api_scope.Escape(ToApiHandle<UnboundScript>(sfi));
 }
 
 bool vge::ReadDataProperties(Local<Context> context, Local<Object> object,

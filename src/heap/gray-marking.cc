@@ -4,9 +4,9 @@ namespace v8 {
 namespace internal {
 
 MarkingBitmap* GrayBitmaps::Ensure(MutablePage* page) {
-  auto fresh = std::make_unique<MarkingBitmap>();
   base::MutexGuard guard(&mutex_);
   if (MarkingBitmap* existing = page->gray_bitmap()) return existing;
+  auto fresh = std::make_unique<MarkingBitmap>();
   MarkingBitmap* bitmap = fresh.get();
   bitmaps_[page] = std::move(fresh);
   page->set_gray_bitmap(bitmap);

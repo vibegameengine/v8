@@ -155,6 +155,9 @@ class ReadOnlyArtifacts final {
   void VerifyChecksum(SnapshotData* read_only_snapshot_data,
                       bool read_only_heap_created);
 
+  void set_imported_shared_mapping(bool v) { imported_shared_mapping_ = v; }
+  bool imported_shared_mapping() const { return imported_shared_mapping_; }
+
  private:
   friend class ReadOnlyHeap;
 
@@ -171,6 +174,7 @@ class ReadOnlyArtifacts final {
   std::optional<uint32_t> read_only_blob_checksum_;
 #endif  // DEBUG
   v8::PageAllocator* page_allocator_ = nullptr;
+  bool imported_shared_mapping_ = false;
 };
 
 // -----------------------------------------------------------------------------

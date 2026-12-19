@@ -9,6 +9,7 @@
 
 #include "include/v8-callbacks.h"
 #include "include/v8-primitive.h"
+#include "include/v8-vge.h"
 #include "src/base/iterator.h"
 #include "src/base/strings.h"
 #include "src/common/globals.h"
@@ -989,6 +990,31 @@ Utf16CharacterStream* ScannerStream::For(Isolate* isolate,
   return ScannerStream::For(isolate, data, 0, data->length());
 }
 
+template <typename Char>
+class OwnedSliceStream {
+ public:
+  OwnedSliceStream(std::shared_ptr<const Char[]> slice, size_t base_pos,
+                   size_t end_pos)
+      : slice_(std::move(slice)), base_pos_(base_pos), end_pos_(end_pos) {}
+
+  Range<Char> GetDataAt(size_t pos, RuntimeCallStats* stats,
+                        DisallowGarbageCollection* no_gc = nullptr) {
+    if (pos < base_pos_ || pos >= end_pos_) {
+      static const Char kEmpty[1] = {0};
+      return {kEmpty, kEmpty};
+    }
+    return {&slice_[pos - base_pos_], &slice_[end_pos_ - base_pos_]};
+  }
+
+  static const bool kCanBeCloned = true;
+  static const bool kCanAccessHeap = false;
+
+ private:
+  std::shared_ptr<const Char[]> slice_;
+  size_t base_pos_;
+  size_t end_pos_;
+};
+
 Utf16CharacterStream* ScannerStream::For(Isolate* isolate, Handle<String> data,
                                          int start_pos, int end_pos) {
   CHECK_GE(start_pos, 0);
@@ -1003,6 +1029,40 @@ Utf16CharacterStream* ScannerStream::For(Isolate* isolate, Handle<String> data,
     data = handle(parent, isolate);
   } else {
     data = String::Flatten(isolate, data);
+  }
+  if (StringShape(*data).IsUncachedExternal()) {
+    size_t base_pos =
+        start_pos > 64 ? static_cast<size_t>(start_pos - 64) : size_t{0};
+    size_t slice_len = static_cast<size_t>(end_pos) - base_pos;
+    if ((start_pos > 0 || end_pos < data->length()) && slice_len <= 262144) {
+      if (IsExternalOneByteString(*data)) {
+        const auto* res = Cast<ExternalOneByteString>(*data)->resource();
+        if (res && slice_len > 0) {
+          std::unique_ptr<uint8_t[]> buf(new uint8_t[slice_len]);
+          if (v8::vge::TryReadExternalOneByteSlice(
+                  res, start_offset + base_pos, slice_len, buf.get())) {
+            std::shared_ptr<const uint8_t[]> shared(buf.release(),
+                                                    std::default_delete<const uint8_t[]>());
+            return new BufferedCharacterStream<OwnedSliceStream>(
+                static_cast<size_t>(start_pos), std::move(shared), base_pos,
+                static_cast<size_t>(end_pos));
+          }
+        }
+      } else if (IsExternalTwoByteString(*data)) {
+        const auto* res = Cast<ExternalTwoByteString>(*data)->resource();
+        if (res && slice_len > 0) {
+          std::unique_ptr<uint16_t[]> buf(new uint16_t[slice_len]);
+          if (v8::vge::TryReadExternalTwoByteSlice(
+                  res, start_offset + base_pos, slice_len, buf.get())) {
+            std::shared_ptr<const uint16_t[]> shared(buf.release(),
+                                                     std::default_delete<const uint16_t[]>());
+            return new UnbufferedCharacterStream<OwnedSliceStream>(
+                static_cast<size_t>(start_pos), std::move(shared), base_pos,
+                static_cast<size_t>(end_pos));
+          }
+        }
+      }
+    }
   }
   if (IsExternalOneByteString(*data)) {
     return new BufferedCharacterStream<ExternalStringStream>(

@@ -6,6 +6,7 @@
 #include "v8-local-handle.h"
 #include "v8-object.h"
 #include "v8-script.h"
+#include "v8-snapshot.h"
 #include "v8config.h"
 
 namespace v8 {
@@ -81,10 +82,71 @@ V8_EXPORT Local<Data> ScriptHostDefinedOptions(Local<UnboundScript> script);
 V8_EXPORT Local<Data> ScriptHostDefinedOptions(
     Local<UnboundModuleScript> script);
 
+V8_EXPORT void RunStreamedScriptTask(Isolate* isolate,
+                                     ScriptCompiler::StreamedSource* source,
+                                     size_t stack_quota_bytes = 0);
+
+V8_EXPORT bool StreamedScriptHasError(
+    const ScriptCompiler::StreamedSource* source);
+
+V8_EXPORT MaybeLocal<UnboundScript> CompileStreamedUnboundScript(
+    Isolate* isolate, ScriptCompiler::StreamedSource* source,
+    Local<String> full_source_string, const ScriptOrigin& origin);
+
+using ExternalOneByteSliceReader =
+    bool (*)(const String::ExternalOneByteStringResource* resource,
+             size_t offset, size_t length, uint8_t* dst);
+using ExternalTwoByteSliceReader =
+    bool (*)(const String::ExternalStringResource* resource, size_t offset,
+             size_t length, uint16_t* dst);
+
+V8_EXPORT void SetExternalSourceSliceReaders(
+    ExternalOneByteSliceReader one_byte_reader,
+    ExternalTwoByteSliceReader two_byte_reader);
+
+V8_EXPORT bool TryReadExternalOneByteSlice(
+    const String::ExternalOneByteStringResource* resource, size_t offset,
+    size_t length, uint8_t* dst);
+
+V8_EXPORT bool TryReadExternalTwoByteSlice(
+    const String::ExternalStringResource* resource, size_t offset,
+    size_t length, uint16_t* dst);
+
 V8_EXPORT FastArrayResult IterateFastArray(Local<Context> context,
                                            Local<Array> array,
                                            Array::IterationCallback callback,
                                            void* callback_data);
+
+struct SharedMemoryStats {
+  uintptr_t code_range_base = 0;
+  size_t code_range_size = 0;
+  uintptr_t embedded_blob_code = 0;
+  size_t embedded_blob_code_size = 0;
+  bool embedded_blob_in_shared_image = false;
+  uintptr_t cage_base = 0;
+  uintptr_t ro_space_base = 0;
+  size_t ro_space_bytes = 0;
+  bool ro_space_mapped_shared = false;
+};
+
+V8_EXPORT void* CreateSharedReadOnlySnapshotSection(
+    Isolate* isolate, const StartupData* snapshot_blob);
+
+V8_EXPORT bool ImportSharedReadOnlySnapshotSection(
+    void* section_handle, StartupData* out_snapshot_blob);
+
+V8_EXPORT SharedMemoryStats GetSharedMemoryStats(Isolate* isolate);
+
+V8_EXPORT MaybeLocal<String> NewStringFromUtf16Compress(
+    Isolate* isolate, const uint16_t* chars, uint32_t length);
+
+V8_EXPORT bool TryGetFlatOneByteSpan(Local<String> string,
+                                     const uint8_t** out_data,
+                                     uint32_t* out_length);
+
+V8_EXPORT Local<Object> CloneAndWrap(Isolate* isolate,
+                                     Local<Object> boilerplate, void* wrappable,
+                                     CppHeapPointerTag tag);
 
 }  // namespace vge
 }  // namespace v8

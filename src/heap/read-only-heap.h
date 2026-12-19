@@ -18,6 +18,7 @@
 namespace v8 {
 
 class SharedMemoryStatistics;
+class VirtualAddressSpace;
 
 namespace internal {
 
@@ -87,6 +88,23 @@ class ReadOnlyHeap final {
   // them faults. The pages are shared by all isolates of the group, so this
   // only needs to happen once per read-only heap.
   void DecommitGuardRegions(Isolate* isolate);
+
+  static void* ExportSharedSection(Isolate* isolate, const void* snapshot_data,
+                                   size_t snapshot_size);
+  static bool ImportSharedSection(void* section_handle,
+                                  const char** out_snapshot_data,
+                                  int* out_snapshot_size);
+  static bool HasImportedSharedSection();
+  static bool MapImportedCagePrefix(VirtualAddressSpace* sandbox_vas,
+                                    Address cage_base,
+                                    size_t ro_reservation_size);
+  static void UnmapImportedCagePrefix(VirtualAddressSpace* sandbox_vas,
+                                      Address cage_base,
+                                      size_t ro_reservation_size);
+  static bool TrySetUpImported(Isolate* isolate,
+                               SnapshotData* read_only_snapshot_data);
+  static bool IsCurrentGroupMappedShared(const Isolate* isolate,
+                                         size_t* out_mapped_bytes);
 
  protected:
   friend class ReadOnlyArtifacts;

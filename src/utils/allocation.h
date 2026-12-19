@@ -410,6 +410,12 @@ class VirtualMemoryCage {
       base::AddressRegion existing_reservation = base::AddressRegion());
 
   void Free();
+  void Detach() {
+    base_ = kNullAddress;
+    size_ = 0;
+    page_allocator_.reset();
+    reservation_.Reset();
+  }
 
  protected:
   Address base_ = kNullAddress;

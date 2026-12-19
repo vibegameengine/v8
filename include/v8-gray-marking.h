@@ -101,6 +101,8 @@ V8_EXPORT void TakeResetHandles(Isolate* isolate,
                                 std::vector<uintptr_t>* globals);
 V8_EXPORT Local<Value> InnerGlobalOfProxy(Isolate* isolate,
                                           Local<Value> proxy);
+V8_EXPORT bool HasPendingMicrotasks(Isolate* isolate);
+V8_EXPORT bool IsPromiseHookProtectorIntact(Isolate* isolate);
 
 }  // namespace v8
 

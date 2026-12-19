@@ -182,32 +182,13 @@ V8_INLINE static T* ReadCppHeapPointerField(v8::Isolate* isolate,
   constexpr int kTagShift = internal::kCppHeapPointerTagShift;
   uint32_t first_tag = static_cast<uint32_t>(tag_range.first) << kTagShift;
   uint32_t last_tag = (static_cast<uint32_t>(tag_range.last) << kTagShift) + 1;
-  // Avoid DCE of the entry logic using volatile.
-  volatile Address safe_entry;
+  Address safe_entry = 0;
   if (actual_tag >= first_tag && actual_tag <= last_tag) [[likely]] {
     safe_entry = entry >> kCppHeapPointerPayloadShift;
-  } else {
-    // If the type check failed, we simply return nullptr here. That way:
-    //  1. The null handle always results in nullptr being returned here, which
-    //     is a desired property. Otherwise, we would need an explicit check for
-    //     the null handle above, and therefore an additional branch. This
-    //     works because the 0th entry of the table always contains nullptr
-    //     tagged with the null tag (i.e. an all-zeros entry). As such,
-    //     regardless of whether the type check succeeds, the result will
-    //     always be nullptr.
-    //  2. The returned pointer is guaranteed to crash even on platforms with
-    //     top byte ignore (TBI), such as Arm64. The alternative would be to
-    //     simply return the original entry with the left-shifted payload.
-    //     However, due to TBI, an access to that may not always result in a
-    //     crash (specifically, if the second most significant byte happens to
-    //     be zero). In addition, there shouldn't be a difference on Arm64
-    //     between returning nullptr or the original entry, since it will
-    //     simply compile to a `csel x0, x8, xzr, lo` instead of a
-    //     `csel x0, x10, x8, lo` instruction.
-    //  3. The machine code sequence ends up being pretty short, which is
-    //     important here as this code will be inlined into a lot of functions.
-    safe_entry = 0;
   }
+#if defined(__clang__)
+  asm volatile("" : "+r"(safe_entry));
+#endif
   return reinterpret_cast<T*>(safe_entry);
 #else   // !V8_COMPRESS_POINTERS
   return reinterpret_cast<T*>(

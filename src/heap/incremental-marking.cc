@@ -768,8 +768,9 @@ bool IncrementalMarking::ShouldFinalize() const {
              ->IsEmpty() &&
          cpp_heap->ShouldFinalizeIncrementalMarking() &&
          (!heap_->gray_marking_active() ||
-          (!heap_->concurrent_marking()->IsWorkLeft() &&
-           heap_->concurrent_marking()->IsIdle()));
+          heap_->concurrent_marking()->IsStopped() ||
+          (heap_->concurrent_marking()->IsIdle() &&
+           !heap_->concurrent_marking()->IsWorkLeft()));
 }
 
 void IncrementalMarking::FetchBytesMarkedConcurrently() {

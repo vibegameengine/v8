@@ -138,7 +138,22 @@ IsolateGroup::~IsolateGroup() {
 
 #ifdef V8_COMPRESS_POINTERS
   DCHECK(reservation_.IsReserved());
+#ifdef V8_ENABLE_SANDBOX
+  if (ro_prefix_mapped_shared_) {
+    Address cage_base = reservation_.base();
+    size_t cage_size = reservation_.size();
+    reservation_.Detach();
+    ReadOnlyHeap::UnmapImportedCagePrefix(
+        sandbox_->address_space(), cage_base, kContiguousReadOnlyReservationSize);
+    sandbox_->address_space()->FreePages(
+        cage_base + kContiguousReadOnlyReservationSize,
+        cage_size - kContiguousReadOnlyReservationSize);
+  } else {
+    reservation_.Free();
+  }
+#else
   reservation_.Free();
+#endif
 #endif  // V8_COMPRESS_POINTERS
 
 #ifdef V8_ENABLE_SANDBOX
@@ -169,9 +184,35 @@ void IsolateGroup::Initialize(bool process_wide, Sandbox* sandbox) {
   CHECK(sandbox->is_initialized());
   process_wide_ = process_wide;
   PtrComprCageReservationParams params;
-  Address base = sandbox->address_space()->AllocatePages(
-    sandbox->base(), params.reservation_size, params.base_alignment,
-    PagePermissions::kNoAccess);
+  Address base = kNullAddress;
+#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL && defined(V8_OS_WIN)
+  if (process_wide && ReadOnlyHeap::HasImportedSharedSection() &&
+      ReadOnlyHeap::MapImportedCagePrefix(
+          sandbox->address_space(), sandbox->base(),
+          kContiguousReadOnlyReservationSize)) {
+    Address rest = sandbox->address_space()->AllocatePages(
+        sandbox->base() + kContiguousReadOnlyReservationSize,
+        params.reservation_size - kContiguousReadOnlyReservationSize,
+        kRegularPageSize, PagePermissions::kNoAccess);
+    if (rest == sandbox->base() + kContiguousReadOnlyReservationSize) {
+      base = sandbox->base();
+      ro_prefix_mapped_shared_ = true;
+    } else {
+      if (rest != kNullAddress) {
+        sandbox->address_space()->FreePages(
+            rest, params.reservation_size - kContiguousReadOnlyReservationSize);
+      }
+      ReadOnlyHeap::UnmapImportedCagePrefix(
+          sandbox->address_space(), sandbox->base(),
+          kContiguousReadOnlyReservationSize);
+    }
+  }
+#endif
+  if (base == kNullAddress) {
+    base = sandbox->address_space()->AllocatePages(
+        sandbox->base(), params.reservation_size, params.base_alignment,
+        PagePermissions::kNoAccess);
+  }
   CHECK_EQ(sandbox->base(), base);
   base::AddressRegion existing_reservation(base, params.reservation_size);
   params.page_allocator = sandbox->page_allocator();

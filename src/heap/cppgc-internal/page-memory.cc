@@ -185,6 +185,13 @@ void PageBackend::FreeNormalPageMemory(Address writeable_base) {
   auto* pmr = page_memory_region_tree_.Lookup(writeable_base);
   DCHECK_NOT_NULL(pmr);
   page_memory_region_tree_.Remove(pmr);
+  constexpr size_t kMaxPooledNormalPages = 16;
+  if (page_pool_.pooled() >= kMaxPooledNormalPages) {
+    auto erased_count = normal_page_memory_regions_.erase(pmr);
+    USE(erased_count);
+    DCHECK_EQ(1u, erased_count);
+    return;
+  }
   page_pool_.Add(pmr);
 }
 

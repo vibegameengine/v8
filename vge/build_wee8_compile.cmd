@@ -1,10 +1,13 @@
 @echo on
-set PATH=C:\Projects\depot_tools;%PATH%
+if not defined DEPOT_TOOLS_DIR set DEPOT_TOOLS_DIR=C:\depot_tools
+set PATH=%DEPOT_TOOLS_DIR%;%PATH%
 set DEPOT_TOOLS_WIN_TOOLCHAIN=0
 set DEPOT_TOOLS_UPDATE=0
 set GYP_MSVS_VERSION=2022
-set DIST=C:\Projects\v8-build\dist
-cd /d C:\Projects\v8-build\v8 || exit /b 3
+if not defined V8_DIST_DIR set V8_DIST_DIR=%~dp0..\..\dist
+if not defined V8_SRC_DIR set V8_SRC_DIR=%~dp0..
+set DIST=%V8_DIST_DIR%
+cd /d %V8_SRC_DIR% || exit /b 3
 python vge\patch_build_config.py || exit /b 4
 if not exist out.gn\vge mkdir out.gn\vge
 copy /y vge\args.gn out.gn\vge\args.gn || exit /b 5

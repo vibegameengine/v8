@@ -79,7 +79,8 @@ double MemoryController<Trait>::GrowingFactor(
     case Heap::HeapGrowingMode::kDefault:
       break;
   }
-  if (v8_flags.heap_growing_percent > 0) {
+  if (v8_flags.heap_growing_percent > 0 &&
+      !isolate->heap()->ShouldOptimizeForMemoryUsage()) {
     factor = 1.0 + v8_flags.heap_growing_percent / 100.0;
   }
   if (V8_UNLIKELY(v8_flags.trace_gc_verbose)) {

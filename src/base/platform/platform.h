@@ -333,6 +333,21 @@ class V8_BASE_EXPORT OS {
       Address boundary_start, Address boundary_end, size_t minimum_size,
       size_t alignment);
 
+  static void* AllocateWithinRange(Address boundary_start, Address boundary_end,
+                                   size_t size, size_t alignment,
+                                   MemoryPermission access);
+
+  static bool CreateWritableSharedSection(size_t total_size,
+                                          void** out_writable_view,
+                                          void** out_rw_handle);
+  static void* FinalizeReadOnlySharedSection(void* writable_view,
+                                             void* rw_handle);
+  static const void* MapReadOnlySharedSection(void* ro_handle, size_t offset,
+                                              size_t size,
+                                              size_t* out_mapped_size = nullptr);
+  static void UnmapReadOnlySharedSection(const void* view);
+  static bool IsMemoryCommitted(Address address, size_t size);
+
   [[noreturn]] static void ExitProcess(int exit_code);
 
   // Whether the platform supports mapping a given address in another location

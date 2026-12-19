@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "src/base/platform/platform.h"
+#include "src/heap/cppgc-internal/heap-object-header.h"
 #include "src/heap/cppgc-internal/heap-page.h"
 #include "src/heap/cppgc-internal/heap.h"
 #include "src/heap/cppgc-internal/liveness-broker.h"
@@ -66,6 +67,9 @@ void PreFinalizerHandler::InvokePreFinalizers() {
       std::remove_if(ordered_pre_finalizers_.rbegin(),
                      ordered_pre_finalizers_.rend(),
                      [liveness_broker](const PreFinalizer& pf) {
+                       if (HeapObjectHeader::FromObject(pf.object).IsMarked()) {
+                         return false;
+                       }
                        return (pf.callback)(liveness_broker, pf.object);
                      })
           .base());
@@ -80,7 +84,11 @@ void PreFinalizerHandler::InvokePreFinalizers() {
 #endif  // CPPGC_ALLOW_ALLOCATIONS_IN_PREFINALIZERS
   current_ordered_pre_finalizers_ = &ordered_pre_finalizers_;
   is_invoking_ = false;
-  ordered_pre_finalizers_.shrink_to_fit();
+  if (ordered_pre_finalizers_.capacity() >
+          ordered_pre_finalizers_.size() * 2 &&
+      ordered_pre_finalizers_.capacity() > 1024) {
+    ordered_pre_finalizers_.shrink_to_fit();
+  }
 }
 
 bool PreFinalizerHandler::CurrentThreadIsCreationThread() {

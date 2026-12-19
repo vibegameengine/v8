@@ -28,6 +28,8 @@
 #include "src/execution/frames-inl.h"
 #include "src/execution/isolate-inl.h"
 #include "src/execution/isolate-utils-inl.h"
+#include "src/execution/microtask-queue.h"
+#include "src/execution/protectors-inl.h"
 #include "src/execution/vm-state-inl.h"
 #include "src/flags/flags.h"
 #include "src/handles/global-handles.h"
@@ -443,7 +445,8 @@ base::EnumSet<CodeFlushMode> GetCodeFlushMode(Isolate* isolate) {
     code_flush_mode.Add(CodeFlushMode::kForceFlush);
   }
 
-  if (isolate->heap()->IsLastResortGC()) {
+  if (isolate->heap()->IsLastResortGC() ||
+      isolate->heap()->ShouldReduceMemory()) {
     code_flush_mode.Add(CodeFlushMode::kForceFlush);
   }
 
@@ -7207,6 +7210,17 @@ bool IsGlobalInYoungGeneration(const Global<Value>& handle) {
   return internal::IsHeapObject(object) &&
          internal::HeapLayout::InYoungGeneration(
              internal::Cast<internal::HeapObject>(object));
+}
+
+bool HasPendingMicrotasks(Isolate* isolate) {
+  internal::Isolate* i_isolate = reinterpret_cast<internal::Isolate*>(isolate);
+  internal::MicrotaskQueue* queue = i_isolate->default_microtask_queue();
+  return queue && queue->size() > 0;
+}
+
+bool IsPromiseHookProtectorIntact(Isolate* isolate) {
+  internal::Isolate* i_isolate = reinterpret_cast<internal::Isolate*>(isolate);
+  return internal::Protectors::IsPromiseHookIntact(i_isolate);
 }
 
 }  // namespace v8
